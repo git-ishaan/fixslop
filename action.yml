@@ -1,0 +1,59 @@
+name: fixslop
+description: Find AI leftovers in a pull request and post one-click GitHub suggestions to fix them.
+author: git-ishaan
+branding:
+  icon: scissors
+  color: green
+
+inputs:
+  base:
+    description: Commit or branch to compare against. Default is the pull request's base commit.
+    default: ""
+  only:
+    description: Comma-separated detectors to run (default all).
+    default: ""
+  review-comments:
+    description: "Post inline review comments with suggested changes. Needs `pull-requests: write`."
+    default: "true"
+  summary-comment:
+    description: Keep one summary comment on the pull request up to date.
+    default: "true"
+  fail-on-findings:
+    description: Fail the job when any finding is left.
+    default: "false"
+  github-token:
+    description: Token for review comments.
+    default: ${{ github.token }}
+
+outputs:
+  findings:
+    description: Number of findings.
+    value: ${{ steps.scan.outputs.findings }}
+  safe:
+    description: Number of findings fixslop can fix safely (fixslop --fix).
+    value: ${{ steps.scan.outputs.safe }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 24
+
+    - name: Build fixslop
+      shell: bash
+      run: |
+        cd "$GITHUB_ACTION_PATH"
+        npm ci --no-audit --no-fund --loglevel=error
+
+    - name: Scan and comment
+      id: scan
+      shell: bash
+      run: node "$GITHUB_ACTION_PATH/action/run.mjs"
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        INPUT_BASE: ${{ inputs.base }}
+        INPUT_ONLY: ${{ inputs.only }}
+        INPUT_REVIEW_COMMENTS: ${{ inputs.review-comments }}
+        INPUT_SUMMARY_COMMENT: ${{ inputs.summary-comment }}
+        INPUT_FAIL_ON_FINDINGS: ${{ inputs.fail-on-findings }}
