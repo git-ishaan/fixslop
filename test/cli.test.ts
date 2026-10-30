@@ -109,7 +109,7 @@ describe("--hook claude", () => {
     const t = io(root, { stdin: event(root, "src/a.ts") });
     assert.equal(await main(["--hook", "claude"], t.io), 2);
     assert.doesNotMatch(read(root, "src/a.ts"), /console\.log/);
-    assert.match(t.err(), /fixslop found 2 leftovers in .*src\/a\.ts/);
+    assert.match(t.err(), /fixslop found 2 leftovers in .*src[\\/]a\.ts/);
     assert.match(t.err(), /- line \d+: empty catch hides errors/);
   });
 
