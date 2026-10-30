@@ -1,0 +1,54 @@
+{
+  "name": "fixslop",
+  "version": "0.1.0",
+  "description": "Find and fix AI leftovers in your pull request: narrating comments, debug logs, placeholders, swallowed errors and duplicate helpers. Fix-first, diff-scoped, low noise.",
+  "keywords": [
+    "ai",
+    "code review",
+    "lint",
+    "autofix",
+    "pull request",
+    "github action",
+    "coding agents",
+    "cleanup"
+  ],
+  "license": "MIT",
+  "author": "git-ishaan",
+  "type": "module",
+  "bin": {
+    "fixslop": "dist/src/bin.js"
+  },
+  "exports": {
+    ".": "./dist/src/index.js"
+  },
+  "types": "./dist/src/index.d.ts",
+  "files": [
+    "dist/src"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/git-ishaan/fixslop.git"
+  },
+  "homepage": "https://github.com/git-ishaan/fixslop#readme",
+  "bugs": {
+    "url": "https://github.com/git-ishaan/fixslop/issues"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "npm run build && node --test \"dist/test/*.test.js\"",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "prepare": "npm run build"
+  },
+  "dependencies": {
+    "@babel/parser": "8.0.8",
+    "yaml": "2.9.1"
+  },
+  "devDependencies": {
+    "@babel/types": "8.0.8",
+    "@types/node": "20.19.43",
+    "typescript": "7.0.2"
+  }
+}
