@@ -1,0 +1,548 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>fixslop: clean AI leftovers</title>
+  <meta name="description" content="fixslop finds what coding agents leave in your pull request and removes the leftovers that are safe to remove: narrating comments, debug logs, placeholders, swallowed errors, duplicate helpers. Local, free, MIT.">
+  <meta name="color-scheme" content="dark light">
+  <meta name="theme-color" content="#09090b">
+  <meta property="og:title" content="fixslop: clean AI leftovers">
+  <meta property="og:description" content="Find and fix the leftovers AI coding tools leave in your pull request. Fix-first, diff-scoped, low noise.">
+  <meta name="twitter:card" content="summary">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2309090b'/%3E%3Cpath d='M9 11h14M9 16h9M9 21h11' stroke='%23fafafa' stroke-width='2.4' stroke-linecap='round' opacity='.45'/%3E%3Cpath d='M20 19l3 3 5-6' stroke='%232dd4bf' stroke-width='2.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <script>document.documentElement.classList.add("js")</script>
+  <style>
+    :root {
+      --bg: #09090b;
+      --bg-raised: #111113;
+      --fg: #fafafa;
+      --muted: #a1a1aa;
+      --faint: #71717a;
+      --border: rgba(255, 255, 255, 0.09);
+      --border-strong: rgba(255, 255, 255, 0.16);
+      --accent: #2dd4bf;
+      --accent-ink: #042f2e;
+      --glow: rgba(45, 212, 191, 0.16);
+      --grid: rgba(255, 255, 255, 0.045);
+      --shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset, 0 24px 60px -24px rgba(0, 0, 0, 0.7);
+      --radius: 14px;
+      --sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    @media (prefers-color-scheme: light) {
+      :root:not([data-theme="dark"]) {
+        --bg: #ffffff; --bg-raised: #fafafa; --fg: #09090b; --muted: #52525b; --faint: #71717a;
+        --border: rgba(0, 0, 0, 0.08); --border-strong: rgba(0, 0, 0, 0.14);
+        --accent: #0f766e; --accent-ink: #ffffff; --glow: rgba(15, 118, 110, 0.10); --grid: rgba(0, 0, 0, 0.04);
+        --shadow: 0 1px 0 rgba(255, 255, 255, 0.8) inset, 0 24px 60px -28px rgba(0, 0, 0, 0.18);
+      }
+    }
+    :root[data-theme="light"] {
+      --bg: #ffffff; --bg-raised: #fafafa; --fg: #09090b; --muted: #52525b; --faint: #71717a;
+      --border: rgba(0, 0, 0, 0.08); --border-strong: rgba(0, 0, 0, 0.14);
+      --accent: #0f766e; --accent-ink: #ffffff; --glow: rgba(15, 118, 110, 0.10); --grid: rgba(0, 0, 0, 0.04);
+      --shadow: 0 1px 0 rgba(255, 255, 255, 0.8) inset, 0 24px 60px -28px rgba(0, 0, 0, 0.18);
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+    html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; }
+    body {
+      margin: 0; background: var(--bg); color: var(--fg); font-family: var(--sans);
+      font-size: 16px; line-height: 1.6; -webkit-font-smoothing: antialiased; overflow-x: hidden;
+    }
+    a { color: inherit; text-underline-offset: 3px; text-decoration-color: var(--border-strong); }
+    a:hover { text-decoration-color: currentColor; }
+    img { max-width: 100%; height: auto; display: block; }
+    code, pre, kbd { font-family: var(--mono); font-size: 0.875em; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 6px; }
+    .skip { position: absolute; left: -999px; top: 8px; padding: 8px 12px; background: var(--fg); color: var(--bg); border-radius: 8px; z-index: 10; }
+    .skip:focus { left: 16px; }
+    .wrap { width: 100%; max-width: 1080px; margin: 0 auto; padding: 0 20px; }
+
+    /* Nav */
+    header.nav { position: sticky; top: 0; z-index: 5; backdrop-filter: saturate(140%) blur(12px); background: color-mix(in srgb, var(--bg) 78%, transparent); border-bottom: 1px solid var(--border); }
+    .nav .wrap { display: flex; align-items: center; justify-content: space-between; height: 60px; gap: 16px; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; letter-spacing: -0.01em; text-decoration: none; }
+    .brand-mark { width: 22px; height: 22px; border-radius: 6px; background: var(--fg); position: relative; }
+    .brand-mark::before { content: ""; position: absolute; left: 5px; top: 5px; width: 4px; height: 12px; border-radius: 2px; background: var(--accent); }
+    .brand-mark::after { content: ""; position: absolute; left: 11px; top: 5px; width: 6px; height: 4px; border-radius: 2px; background: var(--bg); opacity: 0.6; }
+    .nav-links { display: flex; align-items: center; gap: 4px; }
+    .nav-links a, .icon-btn { font-size: 14px; color: var(--muted); text-decoration: none; padding: 6px 10px; border-radius: 8px; }
+    .nav-links a:hover, .icon-btn:hover { color: var(--fg); background: var(--border); }
+    .icon-btn { border: 0; background: none; cursor: pointer; font: inherit; font-size: 14px; display: inline-flex; align-items: center; gap: 6px; }
+    @media (max-width: 560px) { .nav-links .hide-sm { display: none; } }
+
+    /* Hero */
+    .hero { position: relative; padding: 88px 0 56px; text-align: center; isolation: isolate; }
+    .hero::before {
+      content: ""; position: absolute; inset: -60px 0 0; z-index: -1;
+      background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+      background-size: 48px 48px;
+      -webkit-mask-image: radial-gradient(ellipse 70% 60% at 50% 30%, #000 30%, transparent 75%);
+      mask-image: radial-gradient(ellipse 70% 60% at 50% 30%, #000 30%, transparent 75%);
+    }
+    .hero::after { content: ""; position: absolute; left: 50%; top: 40px; width: min(820px, 100%); height: 420px; transform: translateX(-50%); background: radial-gradient(closest-side, var(--glow), transparent); z-index: -1; filter: blur(10px); }
+    .pill { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); border: 1px solid var(--border); background: color-mix(in srgb, var(--bg-raised) 70%, transparent); padding: 5px 12px 5px 8px; border-radius: 999px; }
+    .pill .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 4px var(--glow); }
+    h1 { font-size: clamp(40px, 7.2vw, 76px); line-height: 1.02; letter-spacing: -0.045em; font-weight: 700; margin: 22px auto 18px; max-width: 14ch; }
+    h1 .accent { color: var(--accent); }
+    .lede { font-size: clamp(17px, 2.2vw, 19px); color: var(--muted); max-width: 640px; margin: 0 auto; }
+
+    .cta { display: flex; justify-content: center; flex-wrap: wrap; gap: 12px; margin: 34px 0 0; }
+    .cmd {
+      display: inline-flex; align-items: center; gap: 12px; max-width: 100%;
+      font-family: var(--mono); font-size: 14.5px; background: var(--bg-raised); border: 1px solid var(--border-strong);
+      border-radius: 12px; padding: 6px 6px 6px 16px; box-shadow: var(--shadow);
+    }
+    .cmd code { white-space: nowrap; overflow-x: auto; scrollbar-width: none; font-size: inherit; min-width: 0; }
+    .cta > * { min-width: 0; max-width: 100%; }
+    .cmd .prompt { color: var(--faint); user-select: none; }
+    .copy {
+      flex-shrink: 0; border: 1px solid var(--border); background: var(--bg); color: var(--muted); border-radius: 8px;
+      padding: 7px 10px; font: 500 13px var(--sans); cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+      transition: color .15s, border-color .15s, background .15s;
+    }
+    .copy:hover { color: var(--fg); border-color: var(--border-strong); }
+    .copy[data-copied] { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+    .btn { display: inline-flex; align-items: center; gap: 8px; height: 48px; padding: 0 18px; border-radius: 12px; font-weight: 600; font-size: 15px; text-decoration: none; border: 1px solid var(--border-strong); }
+    .btn:hover { background: var(--border); }
+    .btn.primary { background: var(--fg); color: var(--bg); border-color: transparent; }
+    .btn.primary:hover { opacity: .9; background: var(--fg); }
+    .note { font-size: 13px; color: var(--faint); margin-top: 14px; }
+
+    .shot { margin: 56px auto 0; max-width: 920px; position: relative; }
+    .frame { border: 1px solid var(--border-strong); border-radius: 18px; padding: 8px; background: color-mix(in srgb, var(--bg-raised) 60%, transparent); box-shadow: var(--shadow); }
+    .frame img { border-radius: 11px; width: 100%; }
+    .caption { font-size: 13px; color: var(--faint); margin-top: 14px; }
+
+    /* Sections */
+    section { padding: 80px 0; border-top: 1px solid var(--border); }
+    .eyebrow { font: 500 12px var(--mono); letter-spacing: .14em; text-transform: uppercase; color: var(--accent); margin: 0 0 12px; }
+    h2 { font-size: clamp(28px, 4.4vw, 42px); line-height: 1.1; letter-spacing: -0.035em; margin: 0 0 14px; max-width: 22ch; }
+    .section-lede { color: var(--muted); max-width: 620px; margin: 0 0 40px; font-size: 17px; }
+
+    .grid { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); }
+    .card { border: 1px solid var(--border); background: var(--bg-raised); border-radius: var(--radius); padding: 22px; position: relative; overflow: hidden; }
+    .card::before { content: ""; position: absolute; inset: 0 0 auto; height: 1px; background: linear-gradient(90deg, transparent, var(--border-strong), transparent); }
+    .card h3 { font-size: 16px; margin: 14px 0 6px; letter-spacing: -0.01em; }
+    .card p { margin: 0; color: var(--muted); font-size: 15px; }
+    .icon { width: 34px; height: 34px; border-radius: 9px; display: grid; place-items: center; border: 1px solid var(--border); background: var(--bg); color: var(--accent); }
+    .icon svg { width: 18px; height: 18px; }
+
+    .steps { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); counter-reset: step; }
+    .step { counter-increment: step; }
+    .step .num { font: 500 12px var(--mono); color: var(--faint); }
+    .step .num::before { content: "0" counter(step); color: var(--accent); margin-right: 8px; }
+    .step pre { margin: 14px 0 0; padding: 14px; border-radius: 10px; background: var(--bg); border: 1px solid var(--border); overflow-x: auto; font-size: 13px; line-height: 1.6; color: var(--muted); }
+    .step pre .c { color: var(--faint); }
+
+    .terminal { border: 1px solid var(--border-strong); border-radius: var(--radius); background: #0b0b0d; box-shadow: var(--shadow); overflow: hidden; margin-top: 14px; }
+    .terminal .bar { display: flex; gap: 6px; padding: 12px 14px; border-bottom: 1px solid rgba(255,255,255,.06); }
+    .terminal .bar i { width: 10px; height: 10px; border-radius: 50%; background: #27272a; }
+    .terminal pre { margin: 0; padding: 18px 20px 22px; overflow-x: auto; color: #d4d4d8; font-size: 13.5px; line-height: 1.65; }
+    .terminal .g { color: #2dd4bf; } .terminal .d { color: #71717a; } .terminal .b { color: #fafafa; font-weight: 600; }
+
+    .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 28px; }
+    .chip { font: 13px var(--mono); color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 6px 12px; background: var(--bg-raised); }
+
+    .gallery { display: grid; gap: 14px; grid-template-columns: repeat(12, 1fr); }
+    .gallery figure { margin: 0; grid-column: span 12; }
+    @media (min-width: 820px) { .gallery .half { grid-column: span 6; } .gallery .wide { grid-column: span 7; } .gallery .narrow { grid-column: span 5; } }
+    .gallery figcaption { font-size: 14px; color: var(--muted); margin-top: 10px; }
+    .gallery figcaption code { color: var(--fg); }
+    .show-light { display: none; }
+    @media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) .show-light { display: block; } :root:not([data-theme="dark"]) .show-dark { display: none; } }
+    :root[data-theme="light"] .show-light { display: block; } :root[data-theme="light"] .show-dark { display: none; }
+
+    .styles { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); }
+    .styles figure { margin: 0; }
+    .styles figcaption { display: flex; justify-content: space-between; gap: 12px; font-size: 14px; color: var(--muted); margin-top: 10px; }
+    .styles figcaption code { color: var(--fg); }
+    .embed { display: grid; gap: 14px; grid-template-columns: 1fr; }
+    @media (min-width: 760px) { .embed { grid-template-columns: 1fr 1fr; } }
+    .embed .card { display: flex; flex-direction: column; gap: 4px; }
+    .embed .card pre { margin: 12px 0 0; padding: 14px; border-radius: 10px; background: var(--bg); border: 1px solid var(--border); overflow-x: auto; font-size: 12.5px; line-height: 1.55; color: var(--muted); }
+    .badges { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+    .badges img { height: 20px; width: auto; display: inline-block; }
+    .tag { font: 500 12px var(--mono); color: var(--accent); }
+    .privacy { display: grid; gap: 28px; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); align-items: start; }
+    .checks { list-style: none; padding: 0; margin: 0; display: grid; gap: 12px; }
+    .checks li { display: flex; gap: 12px; color: var(--muted); }
+    .checks li::before { content: ""; flex-shrink: 0; width: 18px; height: 18px; margin-top: 3px; border-radius: 50%; background: var(--glow); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 50%, transparent); }
+    .checks strong { color: var(--fg); font-weight: 600; }
+
+    .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius); }
+    table { border-collapse: collapse; width: 100%; min-width: 620px; font-size: 14.5px; }
+    th, td { text-align: left; padding: 14px 16px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    thead th { font-weight: 500; color: var(--muted); font-size: 13px; background: var(--bg-raised); }
+    tbody tr:last-child td { border-bottom: 0; }
+    td:first-child { color: var(--muted); }
+    .yes { color: var(--accent); font-weight: 600; }
+    .no { color: var(--faint); }
+    th.us, td.us { background: color-mix(in srgb, var(--glow) 55%, transparent); }
+
+    .faq { display: grid; gap: 10px; max-width: 760px; }
+    details { border: 1px solid var(--border); border-radius: 12px; background: var(--bg-raised); padding: 0 18px; }
+    summary { cursor: pointer; list-style: none; padding: 16px 0; font-weight: 600; display: flex; justify-content: space-between; gap: 16px; }
+    summary::-webkit-details-marker { display: none; }
+    summary::after { content: "+"; color: var(--faint); font-weight: 400; font-size: 20px; line-height: 1; transition: transform .2s; }
+    details[open] summary::after { transform: rotate(45deg); }
+    details p { margin: 0 0 18px; color: var(--muted); }
+
+    .final { text-align: center; }
+    .final h2 { margin: 0 auto 14px; }
+    .final .section-lede { margin: 0 auto 32px; }
+
+    footer { border-top: 1px solid var(--border); padding: 32px 0 48px; color: var(--faint); font-size: 14px; }
+    footer .wrap { display: flex; flex-wrap: wrap; gap: 16px; justify-content: space-between; align-items: center; }
+    footer nav { display: flex; flex-wrap: wrap; gap: 18px; }
+    footer a { text-decoration: none; } footer a:hover { color: var(--fg); }
+
+    .js .reveal { opacity: 0; transform: translateY(10px); transition: opacity .6s ease, transform .6s ease; }
+    .js .reveal.in { opacity: 1; transform: none; }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      .js .reveal { opacity: 1; transform: none; transition: none; }
+      * { transition: none !important; animation: none !important; }
+    }
+    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+
+    /* fixslop additions */
+    .terminal .r { color: #f87171; } .terminal .y { color: #fbbf24; } .terminal .c { color: #67e8f9; }
+    .split { display: grid; gap: 40px; grid-template-columns: 1fr; align-items: center; }
+    @media (min-width: 900px) { .split { grid-template-columns: 1fr 1.1fr; } }
+    .split .terminal { margin-top: 0; }
+    .split .checks { margin-top: 8px; }
+    .kind { display: inline-block; font: 500 11.5px var(--mono); letter-spacing: .04em; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
+    .kind.safe { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); background: var(--glow); }
+    .kind.suggestion { color: #d97706; border-color: color-mix(in srgb, #d97706 45%, transparent); }
+    .card.learn { background: linear-gradient(160deg, var(--glow), var(--bg-raised) 60%); }
+    pre.code { margin: 0; padding: 16px 18px; border-radius: 12px; background: var(--bg-raised); border: 1px solid var(--border); overflow-x: auto; font-size: 13px; line-height: 1.65; color: var(--fg); }
+    pre.code .d { color: var(--faint); }
+    .review-card { border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--bg-raised); box-shadow: var(--shadow); overflow: hidden; font-size: 14.5px; }
+    .review-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 12px 16px; border-bottom: 1px solid var(--border); }
+    .review-head .d { color: var(--muted); }
+    .avatar { width: 22px; height: 22px; border-radius: 50%; background: linear-gradient(135deg, var(--accent), #0e7490); }
+    .review-body { padding: 14px 16px; }
+    .review-body p { margin: 0 0 8px; }
+    .review-body .muted { color: var(--muted); }
+    .review-body .tiny { font-size: 12.5px; color: var(--faint); margin: 10px 0 0; }
+    .suggestion { border: 1px solid var(--border-strong); border-radius: 10px; overflow: hidden; margin-top: 10px; }
+    .suggestion-head { font-size: 12.5px; font-weight: 600; padding: 8px 12px; border-bottom: 1px solid var(--border); background: var(--bg); color: var(--muted); }
+    .suggestion pre { margin: 0; padding: 10px 12px; font-size: 13px; background: color-mix(in srgb, #f87171 10%, transparent); overflow-x: auto; }
+    .suggestion .r { color: #ef4444; }
+    tr.us-row th, tr.us-row td { background: color-mix(in srgb, var(--glow) 55%, transparent); }
+    tbody th { font-weight: 500; }
+
+  </style>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="nav">
+    <div class="wrap">
+      <a class="brand" href="#top" aria-label="fixslop home"><span class="brand-mark" aria-hidden="true"></span>fixslop</a>
+      <nav class="nav-links" aria-label="Main">
+        <a class="hide-sm" href="#finds">What it finds</a>
+        <a class="hide-sm" href="#pr">Pull requests</a>
+        <a class="hide-sm" href="#agents">Agents</a>
+        <a href="https://github.com/git-ishaan/fixslop/blob/main/docs/guide.md">Guide</a>
+        <a href="https://github.com/git-ishaan/fixslop">GitHub</a>
+        <button class="icon-btn" id="theme" type="button" aria-label="Switch color theme">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="hero" id="top">
+      <div class="wrap">
+        <span class="pill"><span class="dot" aria-hidden="true"></span>Open source · MIT · runs locally</span>
+        <h1>Ship the change, <span class="accent">not the leftovers.</span></h1>
+        <p class="lede">fixslop finds what coding agents leave in your pull request (narrating comments, debug logs, placeholders, swallowed errors, copied helpers) and removes the ones that are safe to remove. Only in the lines you changed.</p>
+
+        <div class="cta">
+          <div class="cmd">
+            <code><span class="prompt" aria-hidden="true">$ </span><span id="install">npm install -g github:git-ishaan/fixslop</span></code>
+            <button class="copy" type="button" data-copy="install" aria-label="Copy install command">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>
+              <span>Copy</span>
+            </button>
+          </div>
+          <a class="btn" href="https://github.com/git-ishaan/fixslop/blob/main/docs/guide.md">Read the guide →</a>
+        </div>
+        <p class="note">Node.js 22.18+ and git. Then run <code>fixslop</code> in your project. Not on npm yet; <code>npx fixslop</code> arrives with the first release.</p>
+
+        <div class="shot reveal">
+          <div class="terminal" role="region" aria-label="fixslop output on a sample branch" style="text-align:left">
+            <div class="bar" aria-hidden="true"><i></i><i></i><i></i></div>
+<pre><span class="d">$</span> fixslop
+<span class="b">fixslop</span> · 2 files vs main (aec3fe1) · <span class="b">8 findings</span> <span class="d">(4 safe to fix)</span>
+
+  src/api.ts:2    try/catch only rethrows the same error                 <span class="g">safe fix: unwrap</span>
+  src/cart.ts:9   comment repeats the code: "loop over items"            <span class="g">safe fix: remove</span>
+  src/cart.ts:11  comment repeats the code: "return the sum"             <span class="g">safe fix: remove</span>
+  src/cart.ts:16  console.log left in non-test code                      <span class="g">safe fix: remove</span>
+  src/cart.ts:20  priceText() repeats formatPrice() from src/price.ts:1  review
+  src/cart.ts:26  export save isn't imported anywhere                    <span class="y">suggestion</span>
+  src/cart.ts:29  empty catch hides errors                               <span class="y">suggestion</span>
+  src/cart.ts:30  placeholder left: "... rest of implementation"         review
+
+  Next:  fixslop --fix   apply 4 safe fixes (preview first)</pre>
+          </div>
+          <p class="caption">Real output on a sample branch (the one-line reasons under each finding are hidden here).</p>
+        </div>
+      </div>
+    </div>
+
+    <section aria-labelledby="fix-title">
+      <div class="wrap split">
+        <div>
+          <p class="eyebrow">Fix-first</p>
+          <h2 id="fix-title">Not a score. A cleaner diff.</h2>
+          <p class="section-lede">Other tools tell you the PR is "87% slop". fixslop shows the exact change, asks, and applies only edits that can't change what your program does. Everything else becomes a suggestion with a reason.</p>
+          <ul class="checks">
+            <li><span><strong>Preview first.</strong> <code>--fix</code> prints the diff and waits for a yes.</span></li>
+            <li><span><strong>Behavior-safe.</strong> Safe fixes only delete comments, pure debug statements, or a no-op <code>try</code> wrapper.</span></li>
+            <li><span><strong>Honest about the rest.</strong> Suggestions and review items stay for you, each with why.</span></li>
+          </ul>
+        </div>
+        <figure class="reveal" style="margin:0">
+        <div class="terminal" role="region" aria-label="Diff shown by fixslop --fix, shortened">
+          <div class="bar" aria-hidden="true"><i></i><i></i><i></i></div>
+<pre><span class="d">$</span> fixslop --fix
+<span class="b">--- a/src/api.ts</span>
+<span class="b">+++ b/src/api.ts</span>
+<span class="c">@@ -1,8 +1,4 @@</span>
+ export async function loadCart(url: string) {
+<span class="r">-  try {</span>
+<span class="r">-    const res = await fetch(url);</span>
+<span class="r">-    return await res.json();</span>
+<span class="r">-  } catch (err) {</span>
+<span class="r">-    throw err;</span>
+<span class="r">-  }</span>
+<span class="g">+  const res = await fetch(url);</span>
+<span class="g">+  return await res.json();</span>
+ }
+<span class="b">--- a/src/cart.ts</span>
+<span class="b">+++ b/src/cart.ts</span>
+<span class="c">@@ -7,12 +7,9 @@</span>
+   let sum = 0;
+<span class="r">-  // loop over items</span>
+   for (const item of items) sum += item.cents;
+<span class="r">-  // return the sum</span>
+   return sum;
+ …
+<span class="r">-  console.log("items", items);</span>
+
+Apply 4 safe fixes to 2 files? [y/N] y
+  <span class="g">✓ applied 4 safe fixes in 2 files</span></pre>
+        </div>
+        <figcaption class="caption">Real <code>--fix</code> output on the same branch, shortened where it says …</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section id="finds" aria-labelledby="finds-title">
+      <div class="wrap">
+        <p class="eyebrow">What it finds</p>
+        <h2 id="finds-title">Seven leftovers, each with one careful rule.</h2>
+        <p class="section-lede">Every detector looks only at lines your branch changed, and picks the most cautious fix that's still useful.</p>
+        <div class="grid">
+          <article class="card reveal"><span class="kind safe">safe fix</span><h3>Narrating comments</h3><p><code>// increment the counter</code> above <code>counter++</code>. Comments that explain why are always kept.</p></article>
+          <article class="card reveal"><span class="kind safe">safe fix</span><h3>Debug leftovers</h3><p><code>console.log</code> and <code>debugger</code> in app code. Never in tests or CLIs, and only removed when the arguments can't run code.</p></article>
+          <article class="card reveal"><span class="kind safe">safe fix</span><h3>Pointless rethrow</h3><p><code>try { … } catch (e) { throw e }</code> unwrapped, when no names change scope.</p></article>
+          <article class="card reveal"><span class="kind suggestion">suggestion</span><h3>Swallowed errors</h3><p><code>catch {}</code> or a catch that only logs and carries on. Suggests a rethrow.</p></article>
+          <article class="card reveal"><span class="kind suggestion">suggestion</span><h3>Unused exports</h3><p>A new export nothing imports. Knows about entry points and framework conventions.</p></article>
+          <article class="card reveal"><span class="kind review">review</span><h3>Placeholders</h3><p><code>// ... rest of implementation</code>, <code>// TODO: implement</code>, <code>throw new Error("Not implemented")</code>.</p></article>
+          <article class="card reveal"><span class="kind review">review</span><h3>Duplicate helpers</h3><p>A new function with the same body as an existing one, even with renamed variables.</p></article>
+          <article class="card reveal learn"><span class="kind">learns</span><h3>Your repo's style</h3><p>If your code uses <code>console.log</code> on purpose, fixslop notices from existing code and stops flagging it, then tells you.</p></article>
+        </div>
+      </div>
+    </section>
+
+    <section id="pr" aria-labelledby="pr-title">
+      <div class="wrap split">
+        <div>
+          <p class="eyebrow">GitHub Action</p>
+          <h2 id="pr-title">One-click suggestions on every pull request.</h2>
+          <p class="section-lede">Each finding becomes an inline review comment. Ones with a fix carry a GitHub suggestion, so <em>Commit suggestion</em> is all it takes. Re-runs never repeat a comment, and one summary stays up to date.</p>
+          <div class="step" style="margin-top:8px">
+<pre class="code">- uses: actions/checkout@v4
+  with:
+    ref: ${{ github.event.pull_request.head.sha }}
+    fetch-depth: 0
+- uses: git-ishaan/fixslop@main</pre>
+          </div>
+        </div>
+        <figure class="reveal" style="margin:0">
+          <div class="review-card">
+            <div class="review-head"><span class="avatar" aria-hidden="true"></span><strong>github-actions</strong> <span class="d">commented on <code>src/cart.ts</code> line 16</span></div>
+            <div class="review-body">
+              <p><strong>fixslop · console.log left in non-test code</strong> <em>(safe fix)</em></p>
+              <p class="muted">Looks like temporary debugging output.</p>
+              <div class="suggestion">
+                <div class="suggestion-head">Suggested change</div>
+                <pre><span class="r">-  console.log("items", items);</span></pre>
+              </div>
+              <p class="tiny">Not useful here? Add <code>// fixslop-ignore debug-leftover</code> above the line.</p>
+            </div>
+          </div>
+          <figcaption class="caption">The comment text fixslop posts, shown in the layout GitHub gives review suggestions.</figcaption>
+        </figure>
+      </div>
+    </section>
+
+    <section id="agents" aria-labelledby="agents-title">
+      <div class="wrap split">
+        <div>
+          <p class="eyebrow">Coding agents</p>
+          <h2 id="agents-title">Cleanup inside the agent loop.</h2>
+          <p class="section-lede">With one hook, Claude Code runs fixslop after every file it edits. Safe fixes happen silently; anything left is handed back to the agent to resolve.</p>
+          <p class="note" style="text-align:left">Other agents: run <code>fixslop --fix --yes</code> as a last step, or <code>fixslop --staged</code> in a pre-commit hook.</p>
+        </div>
+        <div class="step reveal">
+<pre class="code"><span class="d">// .claude/settings.json</span>
+{
+  "hooks": {
+    "PostToolUse": [{
+      "matcher": "Edit|Write|MultiEdit",
+      "hooks": [{ "type": "command", "command": "fixslop --hook claude" }]
+    }]
+  }
+}</pre>
+        </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="privacy-title">
+      <div class="wrap privacy">
+        <div>
+          <p class="eyebrow">Privacy and trust</p>
+          <h2 id="privacy-title">Your code never leaves your machine.</h2>
+          <p class="section-lede" style="margin-bottom:0">fixslop reads files and <code>git diff</code>. That's it.</p>
+        </div>
+        <ul class="checks">
+          <li><span><strong>No network requests</strong> and no telemetry from the CLI.</span></li>
+          <li><span><strong>No AI judgment.</strong> It never says who or what wrote the code. It describes the code, not the author.</span></li>
+          <li><span><strong>Never guesses.</strong> Files that don't parse are skipped and listed.</span></li>
+          <li><span><strong>Easy to silence.</strong> <code>// fixslop-ignore</code> on a line, or <code>.fixslop.yml</code> for the repo.</span></li>
+        </ul>
+      </div>
+    </section>
+
+    <section aria-labelledby="compare-title">
+      <div class="wrap">
+        <p class="eyebrow">Compared</p>
+        <h2 id="compare-title">Scores tell you. fixslop fixes.</h2>
+        <div class="table-wrap">
+          <table>
+            <caption class="sr-only">fixslop compared with alternatives</caption>
+            <thead><tr><th scope="col">Tool</th><th scope="col">What it does</th><th scope="col">Fixes for you</th></tr></thead>
+            <tbody>
+              <tr class="us-row"><th scope="row">fixslop</th><td>Finds AI leftovers in your diff, applies safe fixes, posts GitHub suggestions</td><td><span class="yes">Safe fixes + one-click suggestions</span></td></tr>
+              <tr><th scope="row"><a href="https://www.npmjs.com/package/slopscore">slopscore</a></th><td>Many detectors and a score per pull request</td><td><span class="no">Scores</span></td></tr>
+              <tr><th scope="row"><a href="https://github.com/midnightrunai/slopcheck">SlopCheck</a></th><td>A "Vibe Score" comment on pull requests</td><td><span class="no">Scores</span></td></tr>
+              <tr><th scope="row"><a href="https://docs.rs/crate/antislop/latest">antislop</a></th><td>Fast multi-language slop linter</td><td><span class="no">Detects</span></td></tr>
+              <tr><th scope="row">ESLint / Biome</th><td>General linting</td><td>Rule by rule, not aimed at agent leftovers or your diff</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="faq-title">
+      <div class="wrap">
+        <p class="eyebrow">FAQ</p>
+        <h2 id="faq-title">Questions, answered.</h2>
+        <div class="faq">
+          <details><summary>Can a safe fix break my code?</summary><p>Safe fixes only delete comment lines, debug statements whose arguments can't run code, or a try/catch that rethrows unchanged when no names change scope. Anything else is a suggestion you review. The test suite runs a sample project's tests after <code>--fix</code> to check this.</p></details>
+          <details><summary>Does it flag my existing code?</summary><p>No. By default it only looks at lines your branch changed (committed, uncommitted and new files). Use <code>--all</code> for a one-off cleanup.</p></details>
+          <details><summary>Does it detect AI-written code?</summary><p>No, on purpose. It finds patterns worth cleaning up whoever wrote them, and never labels authorship.</p></details>
+          <details><summary>What if a finding is wrong?</summary><p>Add <code>// fixslop-ignore &lt;detector&gt;</code> above the line, or turn the detector off in <code>.fixslop.yml</code>. Please also open a false-positive issue with the snippet.</p></details>
+          <details><summary>Which languages?</summary><p>JavaScript and TypeScript, including JSX. Python and Go are on the roadmap.</p></details>
+        </div>
+      </div>
+    </section>
+
+    <section class="final" aria-labelledby="final-title">
+      <div class="wrap">
+        <h2 id="final-title">Open cleaner pull requests.</h2>
+        <p class="section-lede">Install once, then run <code>fixslop --fix</code> before you push.</p>
+        <div class="cta" style="margin-top:0">
+          <div class="cmd">
+            <code><span class="prompt" aria-hidden="true">$ </span><span id="install-2">npm install -g github:git-ishaan/fixslop</span></code>
+            <button class="copy" type="button" data-copy="install-2" aria-label="Copy install command"><span>Copy</span></button>
+          </div>
+          <a class="btn primary" href="https://github.com/git-ishaan/fixslop">View on GitHub</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <span>fixslop · MIT licensed · made by <a href="https://github.com/git-ishaan">git-ishaan</a></span>
+      <nav aria-label="Footer">
+        <a href="https://github.com/git-ishaan/fixslop">GitHub</a>
+        <a href="https://github.com/git-ishaan/fixslop/blob/main/docs/guide.md">Usage guide</a>
+        <a href="https://github.com/git-ishaan/fixslop/blob/main/CHANGELOG.md">Changelog</a>
+        <a href="https://github.com/git-ishaan/fixslop/blob/main/LICENSE">License</a>
+      </nav>
+    </div>
+  </footer>
+
+  <p class="sr-only" aria-live="polite" id="status"></p>
+
+  <script>
+    (() => {
+      const root = document.documentElement;
+      const status = document.getElementById("status");
+
+      // Theme: remember the choice when storage is available; otherwise follow the system.
+      try {
+        const saved = localStorage.getItem("fixslop-theme");
+        if (saved === "light" || saved === "dark") root.dataset.theme = saved;
+      } catch {}
+      document.getElementById("theme").addEventListener("click", () => {
+        const current = root.dataset.theme || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+        const next = current === "light" ? "dark" : "light";
+        root.dataset.theme = next;
+        status.textContent = `${next} theme`;
+        try { localStorage.setItem("fixslop-theme", next); } catch {}
+      });
+
+      // Copy buttons.
+      document.querySelectorAll("[data-copy]").forEach((button) => {
+        button.addEventListener("click", async () => {
+          const text = document.getElementById(button.dataset.copy).textContent;
+          const label = button.querySelector("span");
+          try {
+            await navigator.clipboard.writeText(text);
+            button.dataset.copied = "";
+            label.textContent = "Copied";
+            status.textContent = "Install command copied";
+            setTimeout(() => { delete button.dataset.copied; label.textContent = "Copy"; }, 1600);
+          } catch {
+            status.textContent = "Copy failed. Select the command and copy it manually.";
+          }
+        });
+      });
+
+      // Gentle reveal on scroll; content is visible without JavaScript or with reduced motion.
+      const items = document.querySelectorAll(".reveal");
+      if (!("IntersectionObserver" in window) || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        items.forEach((el) => el.classList.add("in"));
+        return;
+      }
+      const io = new IntersectionObserver((entries) => {
+        for (const e of entries) if (e.isIntersecting) { e.target.classList.add("in"); io.unobserve(e.target); }
+      }, { rootMargin: "0px 0px -8% 0px" });
+      items.forEach((el) => io.observe(el));
+    })();
+  </script>
+
+</body>
+</html>
