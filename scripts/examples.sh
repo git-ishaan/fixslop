@@ -68,7 +68,9 @@ expect 1 fixslop --staged --quiet     # the staged change still has an unused ex
 printf 'detectors:\n  unused-export: false\n' > .fixslop.yml
 expect 0 fixslop
 
-printf '{"tool_input":{"file_path":"%s/src/cart.ts"},"cwd":"%s"}' "$repo" "$repo" | node "$bin" --hook claude
+# Node on Windows needs the native path (C:/...), not Git Bash's /tmp/... form.
+native="$(pwd -W 2>/dev/null || pwd)"
+printf '{"tool_input":{"file_path":"%s/src/cart.ts"},"cwd":"%s"}' "$native" "$native" | node "$bin" --hook claude
 
 # Usage errors exit 2.
 expect 2 fixslop --nope

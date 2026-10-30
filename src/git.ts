@@ -20,7 +20,7 @@ function tryGit(cwd: string, args: string[]): string | undefined {
 
 export function repoRoot(cwd: string): string {
   const root = tryGit(cwd, ["rev-parse", "--show-toplevel"]);
-  if (!root) throw new UserError("Not inside a git repository. Run fixslop from your project folder, or pass files with --all <paths>.");
+  if (!root) throw new UserError("Not inside a git repository. Run fixslop from your project's folder: it uses git to find what you changed.");
   return root;
 }
 
