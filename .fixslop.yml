@@ -1,0 +1,3 @@
+ignore:
+  # Deliberately sloppy sample code used by the tests.
+  - test/fixtures/**
