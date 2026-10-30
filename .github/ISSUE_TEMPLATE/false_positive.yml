@@ -1,0 +1,30 @@
+name: False positive
+description: fixslop flagged something that's fine
+labels: [false-positive]
+body:
+  - type: input
+    id: detector
+    attributes:
+      label: Detector
+      placeholder: narrating-comment
+    validations:
+      required: true
+  - type: textarea
+    id: snippet
+    attributes:
+      label: Code
+      description: The smallest snippet that reproduces it (remove anything private)
+      render: ts
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why it's fine
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: fixslop version
+      placeholder: 0.1.0

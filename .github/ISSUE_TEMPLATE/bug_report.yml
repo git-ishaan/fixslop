@@ -1,0 +1,24 @@
+name: Bug report
+description: Something doesn't work as documented
+labels: [bug]
+body:
+  - type: input
+    id: command
+    attributes:
+      label: Command
+      placeholder: fixslop --fix
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: Full terminal output
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: fixslop version, Node version, OS
+      placeholder: fixslop 0.1.0 · Node 24.11 · macOS 15
