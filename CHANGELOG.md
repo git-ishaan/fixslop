@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+### Added
+
+- Python support (`.py`) through a built-in tokenizer, no Python install needed: `narrating-comment`, `debug-leftover` (`print`, `breakpoint()`, `pdb.set_trace()`), `pointless-rethrow`, `swallowed-error`, `placeholder`, `commented-out-code` and `test-cheat`. `# fixslop-ignore` works like `// fixslop-ignore`.
+- `commented-out-code` detector: old code kept in a comment is removed as a safe fix.
+- `test-cheat` detector: focused and skipped tests, assertions that can't fail, empty tests, and new `@ts-ignore`, `eslint-disable`, `as any`, `# type: ignore`, `# noqa` and similar suppressions.
+- `--sarif` writes SARIF 2.1.0 for GitHub code scanning and other CI tools, with fixes included.
+- `--install-hook` installs a git pre-commit hook that checks staged changes and never overwrites an existing hook.
+- `--hook codex`, `--hook gemini` and `--hook cursor`, alongside `--hook claude`.
+
+### Fixed
+
+- `placeholder` no longer reports a phrase that's one line of a longer comment (for example "…available to the rest of the code.").
+
 ## [0.1.0] - 2026-10-29
 
 ### Added

@@ -20,3 +20,13 @@ One line each: decision — reason — date.
 - GitHub Action skips inline comments when the checkout isn't the PR head — line numbers of the default merge commit can differ from the head commit comments are anchored to — 2026-10-29
 - Comment de-duplication by fingerprint (detector, file, flagged line text, message) in a hidden HTML comment — stable when lines move, so re-runs don't repost — 2026-10-29
 - Suggested features SF1–SF5 from the playbook are not built — they need the owner's approval (S10) — 2026-10-29
+- Built SF1 (test cheating, as `test-cheat`), SF2 (`--install-hook`), commented-out code, SARIF, Codex/Gemini/Cursor hooks and Python detectors — the owner approved them before going public — 2026-12-07
+- Python is read with a built-in tokenizer (logical lines, comments, masked strings), not a parser dependency — no native/WASM build for `npx` and no Python install; Python rules are line-level only, and `unused-export` / `duplicate-helper` stay JS-only — 2026-12-07
+- A Python statement is safe to delete only when its block keeps another statement; otherwise the suggestion replaces it with `pass` — an empty block is a syntax error — 2026-12-07
+- Python `print` is not reported with `file=`, `end=`, `flush=` or `sep=`, in files that already print on unchanged lines, or in `commands/` folders and files using argparse/click/typer/fire/docopt — running on pip and wheel showed CLI output flagged as safe to remove — 2026-12-07
+- Commented-out code is skipped when it sits between prose lines or finishes the sentence above it — running on pip flagged an env-var example and a sentence ending in `raise X.` — 2026-12-07
+- `placeholder` ignores a phrase inside a multi-line comment — pip's prose ("the rest of the code", "hard code here") matched the patterns one line at a time; the same was true for JS `//` comments — 2026-12-07
+- `test-cheat` never auto-fixes and only reads the new side of the diff — removing `.only`/`.skip` is a suggestion because it changes which tests run; deleted assertions would need the base version of each file — 2026-12-07
+- Gemini hook reports via `additionalContext` with exit 0 rather than exit 2 — exit 2 replaces the tool result the model sees, `additionalContext` adds to it (Gemini CLI hooks reference) — 2026-12-07
+- Cursor hook always exits 0 and logs leftovers to stderr — Cursor's afterFileEdit has no documented way to message the agent, and exit 2 means "block" there — 2026-12-07
+- Codex hook reads edited files from `apply_patch`'s `*** Add File:` / `*** Update File:` / `*** Move to:` lines — Codex documents that apply_patch puts the patch in `tool_input.command` — 2026-12-07

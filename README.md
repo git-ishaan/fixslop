@@ -1,6 +1,6 @@
 # fixslop
 
-**Find and fix the leftovers AI coding tools leave in your pull request: narrating comments, debug logs, placeholders, swallowed errors and copy-pasted helpers.**
+**Find and fix the leftovers AI coding tools leave in your pull request: narrating comments, debug logs, commented-out code, skipped tests, placeholders, swallowed errors and copy-pasted helpers. JavaScript, TypeScript and Python.**
 
 ```bash
 fixslop --fix
@@ -31,7 +31,9 @@ fixslop · 2 files vs main (aec3fe1) · 8 findings (4 safe to fix)
 - **Only your changes.** It reads `git diff` against your default branch, so existing code is never flagged.
 - **Low noise.** Conservative rules, plus it learns your repo's style: if your code logs with `console.log` on purpose, it stops flagging it.
 - **One-click PR suggestions.** The GitHub Action turns every finding into an inline review comment with a ```` ```suggestion ```` block, and never posts the same one twice.
-- **Built for agents.** One line of Claude Code config runs it after every edit the agent makes.
+- **Catches test cheating.** A focused or skipped test, an assertion that can't fail, a new `@ts-ignore` or `# type: ignore`: the shortcuts agents take to make checks pass.
+- **Built for agents.** One line of config runs it after every edit in Claude Code, Codex, Gemini CLI or Cursor.
+- **Fits your CI.** `--sarif` feeds GitHub code scanning, and `--install-hook` adds a git pre-commit check.
 
 ## Quick start
 
@@ -42,7 +44,7 @@ npm install -g fixslop     # or run it once with: npx fixslop
 Requires Node.js 22.18 or newer and git.
 
 ```bash
-cd your-project           # any git repository with JavaScript or TypeScript
+cd your-project           # any git repository with JavaScript, TypeScript or Python
 fixslop                   # list leftovers in this branch
 fixslop --fix             # preview the safe fixes, confirm, done
 ```
@@ -54,14 +56,18 @@ The [usage guide](docs/guide.md) covers every flag, the config file, the GitHub 
 | Detector | Finds | Fix |
 |----------|-------|-----|
 | `narrating-comment` | A comment that only repeats the next line (`// increment the counter` above `counter++`) | **safe**: remove |
-| `debug-leftover` | `console.log`, `console.debug`, `debugger` in non-test, non-CLI code | **safe**: remove, when its arguments can't run code; otherwise a suggestion |
-| `pointless-rethrow` | `try { … } catch (e) { throw e }` | **safe**: unwrap, when no names change scope; otherwise review |
-| `swallowed-error` | `catch {}`, or a catch that only logs and carries on | suggestion: rethrow |
+| `debug-leftover` | `console.log`, `debugger`, `print()`, `breakpoint()` in non-test, non-CLI code | **safe**: remove, when its arguments can't run code; otherwise a suggestion |
+| `commented-out-code` | Old code kept in a comment (`// const old = total * 2;`) | **safe**: remove |
+| `pointless-rethrow` | `try { … } catch (e) { throw e }`, `except Exception as e: raise e` | **safe**: unwrap, when nothing else can change; otherwise review |
+| `swallowed-error` | `catch {}`, `except: pass`, or a handler that only logs and carries on | suggestion: rethrow |
+| `test-cheat` | `it.only`, `it.skip`, `@pytest.mark.skip`, `expect(true).toBe(true)`, empty tests, new `@ts-ignore`, `eslint-disable`, `as any`, `# type: ignore`, `# noqa` | suggestion: remove the skip; otherwise review |
 | `unused-export` | An export added in the branch that nothing imports | suggestion: drop `export` |
 | `placeholder` | `// ... rest of implementation`, `// TODO: implement`, `throw new Error("Not implemented")` | review |
 | `duplicate-helper` | A new function with the same body as an existing one (even with renamed variables) | review: reuse the original |
 
-**safe** fixes are applied by `--fix`. **suggestion**s are shown as a diff (and as GitHub suggestions) for you to accept. **review** findings have no automatic edit. JavaScript and TypeScript (`.js .jsx .ts .tsx .mjs .cjs .mts .cts`) are supported.
+**safe** fixes are applied by `--fix`. **suggestion**s are shown as a diff (and as GitHub suggestions) for you to accept. **review** findings have no automatic edit.
+
+**Languages:** JavaScript and TypeScript (`.js .jsx .ts .tsx .mjs .cjs .mts .cts`), and Python (`.py`). `unused-export` and `duplicate-helper` are JavaScript/TypeScript only.
 
 ## GitHub Action
 
@@ -86,6 +92,8 @@ jobs:
 
 Each finding becomes an inline review comment. Ones with a fix carry a GitHub suggestion you can apply with one click. A single summary comment stays up to date on every push, and re-runs never duplicate comments. Inputs (`only`, `fail-on-findings`, …) are in the [guide](docs/guide.md#github-action).
 
+Prefer GitHub code scanning? `npx fixslop --sarif > fixslop.sarif` writes SARIF 2.1.0 for `github/codeql-action/upload-sarif` (example in the [guide](docs/guide.md#sarif-and-code-scanning)).
+
 ## Use it with coding agents
 
 Add this to `.claude/settings.json` and Claude Code runs fixslop after every file it edits. Safe fixes are applied silently, and anything left is reported back to the agent:
@@ -100,7 +108,7 @@ Add this to `.claude/settings.json` and Claude Code runs fixslop after every fil
 }
 ```
 
-For other agents, run `fixslop --fix --yes` as a final step, or as a pre-commit hook with `fixslop --staged`. See the [guide](docs/guide.md#use-it-with-coding-agents).
+The same works in Codex (`--hook codex`), Gemini CLI (`--hook gemini`) and Cursor (`--hook cursor`); the [guide](docs/guide.md#use-it-with-coding-agents) has each config. For any other agent, run `fixslop --fix --yes` as a final step, or check every commit with `fixslop --install-hook`.
 
 ## Privacy
 
@@ -122,15 +130,15 @@ tests:
 learn: true                    # learn the repo's style from existing code (default)
 ```
 
-Silence one line with a comment: `// fixslop-ignore` on the line or the line above, optionally naming detectors (`// fixslop-ignore debug-leftover -- kept for the demo`). `// fixslop-ignore-file` skips a file.
+Silence one line with a comment: `// fixslop-ignore` (`# fixslop-ignore` in Python) on the line or the line above, optionally naming detectors (`// fixslop-ignore debug-leftover -- kept for the demo`). `// fixslop-ignore-file` skips a file.
 
 ## How it works
 
 1. **Scope.** `git diff` against the merge-base with your default branch (`origin/HEAD`, `main` or `master`), plus uncommitted and untracked files. Only those lines are checked.
-2. **Parse.** Each changed JavaScript/TypeScript file is parsed with [Babel](https://babeljs.io/docs/babel-parser). Files that don't parse are skipped and listed, never guessed at.
-3. **Detect.** Seven small detectors, each with a conservative rule. Cross-file ones (duplicates, unused exports) use an index of the whole repository.
+2. **Parse.** Each changed JavaScript/TypeScript file is parsed with [Babel](https://babeljs.io/docs/babel-parser). Python files go through a small built-in tokenizer that finds statements, comments and strings (no Python install needed). Files that don't parse are skipped and listed, never guessed at.
+3. **Detect.** Nine small detectors, each with a conservative rule. Cross-file ones (duplicates, unused exports) use an index of the whole repository.
 4. **Learn.** Code the branch didn't touch shows what the team does on purpose. A convention used often enough turns the matching check off, and fixslop says so.
-5. **Fix.** Safe fixes are whole-line edits that can only delete comments, pure debug statements or a no-op `try` wrapper, so they can't change what the program does.
+5. **Fix.** Safe fixes are whole-line edits that can only delete comments, pure debug statements or a no-op `try` wrapper, so they can't change what the program does. In Python they also never leave a block empty.
 
 ## Compared with alternatives
 
