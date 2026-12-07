@@ -1,6 +1,6 @@
 {
   "name": "fixslop",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Find and fix AI leftovers in your pull request: narrating comments, debug logs, commented-out code, skipped tests, placeholders, swallowed errors and duplicate helpers. JavaScript, TypeScript and Python. Fix-first, diff-scoped, low noise.",
   "keywords": [
     "ai",

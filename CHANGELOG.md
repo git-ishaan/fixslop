@@ -4,6 +4,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-07
+
 ### Added
 
 - Python support (`.py`) through a built-in tokenizer, no Python install needed: `narrating-comment`, `debug-leftover` (`print`, `breakpoint()`, `pdb.set_trace()`), `pointless-rethrow`, `swallowed-error`, `placeholder`, `commented-out-code` and `test-cheat`. `# fixslop-ignore` works like `// fixslop-ignore`.
