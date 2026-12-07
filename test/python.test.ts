@@ -102,13 +102,18 @@ describe("python detectors", () => {
       "    except Exception as e:",
       "        raise e",
       "",
+      "def b(x):",
+      "    # old = x + 1",
+      "    # return old",
+      "    return x",
+      "",
     ].join("\n");
     const root = makeRepo({}, { "app/a.py": code });
     const r = scan({ cwd: root, base: "main" });
-    assert.ok(r.findings.filter((f) => f.kind === "safe").length >= 3);
+    assert.ok(r.findings.filter((f) => f.kind === "safe").length >= 4);
     applyPlan(r.root, planFixes(r.scanned, r.findings));
     const fixed = read(root, "app/a.py");
-    assert.equal(fixed, "def a(x):\n    x += 1\n    y = x * 2\n    return y\n");
+    assert.equal(fixed, "def a(x):\n    x += 1\n    y = x * 2\n    return y\n\ndef b(x):\n    return x\n");
     execFileSync("python3", ["-c", "import ast, sys; ast.parse(open(sys.argv[1]).read())", `${root}/app/a.py`], { stdio: "pipe" });
   });
 });

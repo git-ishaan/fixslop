@@ -94,7 +94,7 @@ describe("fixslop CLI", () => {
   it("--list-detectors, --help and --version", async () => {
     const t = io(".");
     await main(["--list-detectors"], t.io);
-    assert.equal(t.out().trim().split("\n").length, 7);
+    assert.equal(t.out().trim().split("\n").length, 9);
     const h = io(".");
     await main(["--help"], h.io);
     assert.match(h.out(), /Usage\n {2}fixslop \[paths\.\.\.\] \[options\]/);

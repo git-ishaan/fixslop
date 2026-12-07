@@ -47,6 +47,7 @@ describe("placeholder", () => {
 
   it("doesn't mistake prose about code for a placeholder", () => {
     assert.deepEqual(added("placeholder", "/** Learns the repository's own style from unchanged code, so existing code isn't flagged. */\nexport const x = 1;\n"), []);
+    assert.deepEqual(added("placeholder", "// Set up the temp directories first, so the directories\n// are available to the rest of the code.\nexport const y = 1;\n"), []);
   });
 
   it("ignores ordinary TODOs, spread syntax and real errors", () => {
@@ -139,5 +140,77 @@ describe("unused-export", () => {
     assert.deepEqual(findingsFor({ "src/main.ts": "import * as lib from './lib.js';\nlib;\n" }, lib, { only: ["unused-export"] }), []);
     assert.deepEqual(findingsFor({ "package.json": '{"main":"dist/lib.js"}' }, lib, { only: ["unused-export"] }), []);
     assert.deepEqual(findingsFor({}, { "app/api/route.ts": "export async function GET() {\n  return new Response('ok');\n}\n" }, { only: ["unused-export"] }), []);
+  });
+});
+
+describe("test-cheat", () => {
+  it("flags focused and skipped tests with a suggestion that removes the modifier", () => {
+    const code = "describe('cart', () => {\n  it.only('adds', () => { run(); });\n  it.skip('removes', () => { run(); });\n  xit('empties', () => { run(); });\n  test.describe.only('nested', () => {});\n});\ndeclare function run(): void;\n";
+    const f = added("test-cheat", code, "src/cart.test.ts");
+    assert.deepEqual(f.map((x) => [x.line, x.kind]), [[2, "suggestion"], [3, "suggestion"], [4, "suggestion"], [5, "suggestion"]]);
+    assert.equal(f[0]?.edit?.text, "  it('adds', () => { run(); });\n");
+    assert.equal(f[2]?.edit?.text, "  it('empties', () => { run(); });\n");
+    assert.equal(f[3]?.edit?.text, "  test.describe('nested', () => {});\n");
+  });
+
+  it("flags assertions that can't fail, empty tests and node:test skip options", () => {
+    const code = "test('a', () => {\n  expect(true).toBe(true);\n  expect(1).toEqual(1);\n  assert.ok(true);\n  expect(result).toBe(true);\n});\ntest('b', () => {});\ntest('c', { skip: true }, () => { run(); });\ntest('d', { skip: process.platform === 'win32' }, () => { run(); });\ndeclare const result: boolean;\ndeclare function run(): void;\n";
+    const f = added("test-cheat", code, "test/a.test.ts");
+    assert.deepEqual(f.map((x) => x.line), [2, 3, 4, 7, 8]);
+    assert.ok(f.every((x) => x.kind === "review"));
+  });
+
+  it("flags unexplained @ts-ignore, eslint-disable and casts to any, anywhere", () => {
+    const code = "// @ts-ignore\nconst a: number = 'x' as any;\n// eslint-disable-next-line no-console -- the CLI prints on purpose\nconsole.log(a);\n// @ts-ignore the library's types are wrong here\nexport const b = a;\n";
+    const f = added("test-cheat", code);
+    assert.deepEqual(f.map((x) => [x.line, x.message]), [[1, "type check turned off with @ts-ignore"], [2, "type check bypassed with a cast to any"]]);
+  });
+
+  it("leaves ordinary tests alone", () => {
+    assert.deepEqual(added("test-cheat", "test('a', () => {\n  expect(sum(1, 2)).toBe(3);\n});\ntest.todo('later');\ndeclare function sum(a: number, b: number): number;\n", "src/a.test.ts"), []);
+  });
+
+  it("python: skip decorators, skipped bodies, empty tests, tautologies and silenced checks", () => {
+    const code = ["import pytest", "", "@pytest.mark.skip(reason='flaky')", "def test_a():", "    assert run() == 3", "", "def test_b():", "    pass", "", "def test_c():", "    assert True", "    assert 1 == 1", "    assert 'a' == 'b'", "    pytest.skip('later')", "", "x = run()  # type: ignore", ""].join("\n");
+    const f = added("test-cheat", code, "tests/test_a.py");
+    assert.deepEqual(f.map((x) => [x.line, x.kind]), [[3, "suggestion"], [7, "review"], [11, "review"], [12, "review"], [14, "review"], [16, "review"]]);
+    assert.equal(f[0]?.edit?.text, "");
+  });
+});
+
+describe("commented-out-code", () => {
+  it("removes comment blocks that are valid code (safe)", () => {
+    const code = "export function a(x: number) {\n  // const old = x * 2;\n  // return old;\n  /* if (x > 1) {\n    log(x);\n  } */\n  return x;\n}\ndeclare function log(x: number): void;\n";
+    const f = added("commented-out-code", code);
+    assert.deepEqual(f.map((x) => [x.line, x.endLine, x.kind]), [[2, 3, "safe"], [4, 6, "safe"]]);
+    assert.equal(f[0]?.edit?.text, "");
+  });
+
+  it("finds code commented out under an explanation, and keeps the explanation", () => {
+    const code = "export function a(x: number) {\n  // The old version doubled it first:\n  // const old = x * 2;\n  return x;\n}\n";
+    assert.deepEqual(added("commented-out-code", code).map((x) => [x.line, x.endLine]), [[3, 3]]);
+  });
+
+  it("keeps prose, directives, labels and JSDoc examples", () => {
+    const code = [
+      "// Load the config (see README) before anything else",
+      "// e.g. load(config)",
+      "// Example: load(config)",
+      "// eslint-disable-next-line no-console",
+      "// @ts-expect-error: wrong upstream types",
+      "/* webpackChunkName: \"cart\" */",
+      "/**",
+      " * load(config);",
+      " */",
+      "export const config = {};",
+      "",
+    ].join("\n");
+    assert.deepEqual(added("commented-out-code", code), []);
+  });
+
+  it("python: code in comments, not prose or pragmas", () => {
+    const code = ["#!/usr/bin/env python3", "# -*- coding: utf-8 -*-", "def a(x):", "    # old = compute(x)", "    # if old:", "    #     return old", "    # return the cached value if it exists", "    # type: ignore", "    return x", ""].join("\n");
+    const f = added("commented-out-code", code, "app/a.py");
+    assert.deepEqual(f.map((x) => [x.line, x.endLine]), [[4, 6]]);
   });
 });
