@@ -1,6 +1,7 @@
 import type { Expression, Node, Statement } from "@babel/types";
-import type { Detector, Finding, SourceFile } from "../model.js";
-import { replaceLines, standsAlone, touchesChanged, walk } from "../source.js";
+import type { Detector, Finding, PyFile, SourceFile } from "../model.js";
+import { callArgs, hasSibling } from "../python.js";
+import { indentOf, lineText, replaceLines, standsAlone, touchesChanged, walk } from "../source.js";
 
 /** console methods used for temporary debugging. console.error/warn are usually intentional and are left alone. */
 export const DEBUG_METHODS = new Set(["log", "debug", "trace", "dir", "dirxml", "table", "count", "time", "timeEnd", "timeLog"]);
@@ -64,7 +65,7 @@ export const CONSOLE_CONVENTION = "debug-leftover:console";
 
 export const debugLeftover: Detector = {
   id: "debug-leftover",
-  description: "console.log or debugger left in non-test, non-CLI code",
+  description: "console.log, print(), debugger or breakpoint() left in non-test, non-CLI code",
   detect(file, repo) {
     if (file.isTest || file.isBoundary) return [];
     const findings: Finding[] = [];
@@ -95,7 +96,49 @@ export const debugLeftover: Detector = {
     });
     return findings;
   },
+  python: debugLeftoverPython,
 };
+
+const BREAKPOINT = /^(?:breakpoint\(\)|(?:import (?:i?pdb|pudb)\s*;\s*)?(?:i?pdb|pudb)\.set_trace\(\))$/;
+
+/**
+ * print() and breakpoints in non-test, non-CLI Python. Safe to remove when the statement is the whole logical line,
+ * its arguments make no calls (so evaluating them can't have side effects), and its block keeps another statement.
+ */
+function debugLeftoverPython(file: PyFile): Finding[] {
+  if (file.isTest || file.isBoundary) return [];
+  const findings: Finding[] = [];
+  // print() on lines the branch didn't touch means this file prints on purpose.
+  const printsOnPurpose = file.lines.some((l) => !touchesChanged(file, l.line, l.endLine) && callArgs(l.code, /^print$/) !== undefined);
+  file.lines.forEach((l, idx) => {
+    if (!touchesChanged(file, l.line, l.endLine)) return;
+    let message: string;
+    let reason: string;
+    let pure: boolean;
+    if (BREAKPOINT.test(l.code)) {
+      message = "breakpoint left in";
+      reason = "Execution stops here and waits for the debugger.";
+      pure = true;
+    } else {
+      const args = callArgs(l.code, /^print$/);
+      // file=, end=, flush= and sep= shape real output (progress lines, stderr); debugging never bothers.
+      if (args === undefined || printsOnPurpose || /\b(?:file|end|flush|sep)\s*=/.test(args)) return;
+      pure = !/\(|:=|\bawait\b|\byield\b/.test(args);
+      message = "print() left in non-test code";
+      reason = pure ? "Looks like temporary debugging output." : "Looks like temporary debugging output. Its arguments run code, so check before removing.";
+    }
+    const f: Finding = { detector: "debug-leftover", file: file.path, line: l.line, endLine: l.endLine, message, reason, kind: "suggestion" };
+    if (hasSibling(file, idx)) {
+      f.edit = replaceLines(file, l.line, l.endLine, []);
+      if (pure) f.kind = "safe";
+    } else {
+      // The only statement in its block: replacing it with `pass` keeps the block valid.
+      f.edit = replaceLines(file, l.line, l.endLine, [`${indentOf(lineText(file, l.line))}pass`]);
+    }
+    findings.push(f);
+  });
+  return findings;
+}
 
 function finding(file: SourceFile, n: Node, message: string, reason: string, safe: boolean): Finding {
   const line = n.loc?.start.line ?? 0;

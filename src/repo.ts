@@ -1,19 +1,20 @@
 import { readFileSync, statSync } from "node:fs";
 import { join, posix } from "node:path";
 import { isBoundaryPath, isTestPath, globToRegExp, matchesAny, type Config } from "./config.js";
-import type { FunctionShape, RepoContext, RepoIndex, SourceFile } from "./model.js";
+import type { FunctionShape, RepoContext, RepoIndex, ScannedFile, SourceFile } from "./model.js";
+import { isPythonPath, makePyFile } from "./python.js";
 import { isSourcePath, lineStartsOf, parseSource, SOURCE_EXTENSIONS, walk } from "./source.js";
 import type { Node } from "@babel/types";
 
 const MAX_FILE_BYTES = 1_000_000;
-const ALWAYS_SKIPPED = [/(?:^|\/)(?:node_modules|dist|build|out|coverage|vendor|\.next|\.nuxt|\.output)\//, /\.min\.[cm]?js$/, /\.(?:bundle|chunk)\.[cm]?js$/];
+const ALWAYS_SKIPPED = [/(?:^|\/)(?:node_modules|dist|build|out|coverage|vendor|\.next|\.nuxt|\.output|\.venv|venv|__pycache__|site-packages|\.tox)\//, /\.min\.[cm]?js$/, /\.(?:bundle|chunk)\.[cm]?js$/];
 
 export function isScannable(path: string, config: Config): boolean {
-  return isSourcePath(path) && !matchesAny(path, ALWAYS_SKIPPED) && !matchesAny(path, config.ignore.map(globToRegExp));
+  return (isSourcePath(path) || isPythonPath(path)) && !matchesAny(path, ALWAYS_SKIPPED) && !matchesAny(path, config.ignore.map(globToRegExp));
 }
 
 /** Reads and parses one file. Returns undefined for unreadable, oversized or unparseable files. */
-export function loadSource(root: string, path: string, changed: Set<number> | "all", config: Config): SourceFile | undefined {
+export function loadSource(root: string, path: string, changed: Set<number> | "all", config: Config): ScannedFile | undefined {
   const abs = join(root, path);
   let text: string;
   try {
@@ -22,28 +23,29 @@ export function loadSource(root: string, path: string, changed: Set<number> | "a
   } catch {
     return undefined;
   }
-  const ast = parseSource(path, text);
-  if (!ast) return undefined;
   const lineStarts = lineStartsOf(text);
   // A final newline starts an empty last "line" that isn't really there.
   const lineCount = text.endsWith("\n") ? lineStarts.length - 1 : lineStarts.length;
   const lines = changed === "all" ? new Set(Array.from({ length: lineCount }, (_, i) => i + 1)) : changed;
-  return { path, text, ast, lineStarts, changed: lines, isTest: isTestPath(path, config), isBoundary: isBoundaryPath(path, text, config) };
+  const base = { path, text, lineStarts, changed: lines, isTest: isTestPath(path, config), isBoundary: isBoundaryPath(path, text, config) };
+  if (isPythonPath(path)) return makePyFile(base);
+  const ast = parseSource(path, text);
+  return ast ? { ...base, lang: "js", ast } : undefined;
 }
 
-/** Builds the repository context. Files and the index are loaded lazily, at most once. */
-export function createRepo(root: string, allPaths: () => string[], scanned: SourceFile[], config: Config): RepoContext {
+/** Builds the repository context for JavaScript and TypeScript (the cross-file detectors and learning are JS-only). */
+export function createRepo(root: string, allPaths: () => string[], scanned: ScannedFile[], config: Config): RepoContext {
   let files: SourceFile[] | undefined;
   let index: RepoIndex | undefined;
-  const byPath = new Map(scanned.map((f) => [f.path, f]));
+  const byPath = new Map(scanned.filter((f) => f.lang === "js").map((f) => [f.path, f]));
   const repo: RepoContext = {
     root,
     learned: new Map(),
     all() {
       files ??= allPaths()
-        .filter((p) => isScannable(p, config))
+        .filter((p) => isSourcePath(p) && isScannable(p, config))
         .map((p) => byPath.get(p) ?? loadSource(root, p, new Set(), config))
-        .filter((f): f is SourceFile => f !== undefined);
+        .filter((f): f is SourceFile => f?.lang === "js");
       return files;
     },
     index() {

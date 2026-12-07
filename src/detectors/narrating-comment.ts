@@ -1,5 +1,6 @@
 import type { Node, Statement } from "@babel/types";
-import type { Detector, Finding, SourceFile } from "../model.js";
+import type { Detector, Finding, PyFile, SourceFile } from "../model.js";
+import { lineIndexAt, ownLineComments, rawLines } from "../python.js";
 import { lineText, replaceLines, standsAlone, touchesChanged, walk } from "../source.js";
 
 /**
@@ -135,6 +136,63 @@ function describablePart(stmt: Node): Node | undefined {
   }
 }
 
+const LOOP_WORDS = ["loop", "iterate", "through", "over", "each", "every", "all", "for"];
+
+/** Verbs a narrating comment would use for a Python statement, from its keywords and operators. */
+function pythonActions(code: string): string[] {
+  const verbs: string[] = [];
+  const head = /^(\w+)/.exec(code)?.[1] ?? "";
+  if (head === "return") verbs.push("return", "returns");
+  if (head === "if" || head === "elif" || head === "while") verbs.push("check", "if", "whether", "when");
+  if (head === "for" || head === "while") verbs.push(...LOOP_WORDS);
+  if (head === "raise") verbs.push("throw", "raise", "error");
+  if (head === "import" || head === "from") verbs.push("import");
+  if (head === "del") verbs.push("delete", "remove");
+  if (head === "await" || /\bawait\b/.test(code)) verbs.push("await", "wait");
+  if (/(?<![=!<>])=(?!=)/.test(code)) verbs.push("set", "assign", "update", "store", "save", "declare", "define", "create", "initialize", "initialise", "init", "get");
+  if (/\+=/.test(code)) verbs.push("add", "increment", "increase", "append", "one", "by");
+  if (/-=/.test(code)) verbs.push("subtract", "decrement", "decrease", "one", "by");
+  if (/\w\s*\(/.test(code)) verbs.push("call", "invoke", "run");
+  return verbs;
+}
+
+/** True when a Python comment says nothing the next statement doesn't already say. */
+function isNarratingPython(commentText: string, code: string, raw: string): boolean {
+  if (/^(?:async\s+def|def|class)\b|^@/.test(code)) return false; // documentation
+  if (/^(?:try|else|finally|with\b.*):$/.test(code)) return false;
+  const text = commentText.trim();
+  // `#:` is a Sphinx attribute doc comment; labels like "--python" or "setuptools < 60" carry information.
+  if (text.length === 0 || text.length > 80 || WHY_WORDS.test(text) || !/^[A-Za-z]/.test(text) || /[<>=?!]/.test(text) || commentText.startsWith(":")) return false;
+  const words = splitWords(text).filter((w) => !STOPWORDS.has(w));
+  if (words.length === 0 || words.length > 6) return false;
+  const identifierWords = new Set(splitWords(raw).map(stem));
+  const known = new Set([...identifierWords, ...pythonActions(code).map(stem)]);
+  return words.every((w) => known.has(stem(w))) && words.some((w) => identifierWords.has(stem(w)));
+}
+
+function narratingPython(file: PyFile): Finding[] {
+  const findings: Finding[] = [];
+  const own = ownLineComments(file);
+  for (const c of own.values()) {
+    if (!file.changed.has(c.line) || own.has(c.line - 1) || own.has(c.line + 1)) continue;
+    const next = file.lines[lineIndexAt(file, c.line + 1)];
+    if (!next) continue;
+    const raw = rawLines(file, next.line, next.endLine).join("\n").replace(/#.*$/gm, "");
+    if (!isNarratingPython(c.value, next.code, raw)) continue;
+    findings.push({
+      detector: "narrating-comment",
+      file: file.path,
+      line: c.line,
+      endLine: c.line,
+      message: `comment repeats the code: "${clip(c.value.trim())}"`,
+      reason: "The next line already says this. Comments are most useful when they explain why.",
+      kind: "safe",
+      edit: replaceLines(file, c.line, c.line, []),
+    });
+  }
+  return findings;
+}
+
 export const narratingComment: Detector = {
   id: "narrating-comment",
   description: "A comment that only repeats what the next line of code says",
@@ -165,6 +223,7 @@ export const narratingComment: Detector = {
     }
     return findings;
   },
+  python: narratingPython,
 };
 
 const isCommentLine = (file: SourceFile, line: number) => line >= 1 && /^\s*(\/\/|\/\*|\*)/.test(lineText(file, line));

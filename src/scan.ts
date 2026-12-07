@@ -5,7 +5,7 @@ import { DETECTOR_IDS, DETECTORS } from "./detectors/index.js";
 import { changedLines, listFiles, repoRoot, type ChangedLines } from "./git.js";
 import { isIgnored, readIgnores } from "./ignore.js";
 import { learnConventions } from "./learn.js";
-import { UserError, type Finding, type SourceFile } from "./model.js";
+import { UserError, type Finding, type ScannedFile } from "./model.js";
 import { createRepo, isScannable, loadSource } from "./repo.js";
 
 export interface ScanOptions {
@@ -27,7 +27,7 @@ export interface ScanResult {
   /** What changed lines were compared against, for the summary. */
   base: string;
   config: Config;
-  scanned: SourceFile[];
+  scanned: ScannedFile[];
   /** Files that were in scope but couldn't be parsed. */
   skipped: string[];
   findings: Finding[];
@@ -58,7 +58,7 @@ export function scan(opts: ScanOptions): ScanResult {
     targets = new Map([...targets].filter(([p]) => wanted.some((w) => p === w || p.startsWith(`${w}/`) || w === "")));
   }
 
-  const scanned: SourceFile[] = [];
+  const scanned: ScannedFile[] = [];
   const skipped: string[] = [];
   for (const [path, lines] of [...targets].sort(([a], [b]) => a.localeCompare(b))) {
     if (!isScannable(path, config)) continue;
@@ -77,7 +77,8 @@ export function scan(opts: ScanOptions): ScanResult {
     if (ignores.file) continue;
     for (const d of DETECTORS) {
       if (!enabled(d.id) || repo.learned.has(d.id)) continue;
-      for (const f of d.detect(file, repo)) if (!isIgnored(f, ignores)) findings.push(f);
+      const found = file.lang === "js" ? d.detect(file, repo) : (d.python?.(file) ?? []);
+      for (const f of found) if (!isIgnored(f, ignores)) findings.push(f);
     }
   }
   findings.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.detector.localeCompare(b.detector));

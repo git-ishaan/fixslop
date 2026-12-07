@@ -1,9 +1,9 @@
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Edit, Finding, FixKind, SourceFile } from "./model.js";
+import type { Edit, Finding, FixKind, TextFile } from "./model.js";
 
 export interface FilePlan {
-  file: SourceFile;
+  file: TextFile;
   findings: Finding[];
   /** The fixed text of the whole file. */
   after: string;
@@ -16,7 +16,7 @@ export interface FixPlan {
 }
 
 /** Picks non-overlapping edits of the given kinds and computes the resulting file contents. */
-export function planFixes(files: SourceFile[], findings: Finding[], kinds: readonly FixKind[] = ["safe"]): FixPlan {
+export function planFixes(files: TextFile[], findings: Finding[], kinds: readonly FixKind[] = ["safe"]): FixPlan {
   const plan: FixPlan = { files: [], deferred: [] };
   const byFile = new Map(files.map((f) => [f.path, f]));
   const grouped = new Map<string, Finding[]>();

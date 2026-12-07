@@ -1,5 +1,6 @@
-import type { Detector, Finding } from "../model.js";
-import { touchesChanged, walk } from "../source.js";
+import type { Detector, Finding, PyFile } from "../model.js";
+import { ownLineComments } from "../python.js";
+import { touchesChanged, walk, lineText } from "../source.js";
 import { clip } from "./narrating-comment.js";
 
 /** Phrases agents leave where code was meant to go. Matched in comments only. */
@@ -20,8 +21,11 @@ export const placeholder: Detector = {
   description: "A placeholder left where code was meant to go",
   detect(file) {
     const findings: Finding[] = [];
+    const lineComments = new Set((file.ast.comments ?? []).filter((c) => c.type === "CommentLine").map((c) => c.loc?.start.line));
     for (const c of file.ast.comments ?? []) {
       if (!c.loc || !touchesChanged(file, c.loc.start.line, c.loc.end.line)) continue;
+      // A phrase on one line of a multi-line explanation is prose, not a placeholder.
+      if (c.type === "CommentLine" && (lineComments.has(c.loc.start.line - 1) || lineComments.has(c.loc.start.line + 1))) continue;
       const text = c.value.replace(/^\s*\*+/gm, "").trim();
       if (!PATTERNS.some((re) => re.test(text))) continue;
       findings.push({
@@ -54,4 +58,41 @@ export const placeholder: Detector = {
     });
     return findings;
   },
+  python: placeholderPython,
 };
+
+/** The same comment phrases after `#`, and `raise NotImplementedError("not implemented")` added in the branch. */
+function placeholderPython(file: PyFile): Finding[] {
+  const findings: Finding[] = [];
+  const own = ownLineComments(file);
+  for (const c of file.comments) {
+    if (!file.changed.has(c.line) || (c.alone && (own.has(c.line - 1) || own.has(c.line + 1)))) continue;
+    const text = c.value.trim();
+    if (!PATTERNS.some((re) => re.test(text))) continue;
+    findings.push({
+      detector: "placeholder",
+      file: file.path,
+      line: c.line,
+      endLine: c.line,
+      message: `placeholder left: "${clip(text)}"`,
+      reason: "Code may be missing here. Finish it or remove the placeholder.",
+      kind: "review",
+    });
+  }
+  // A bare `raise NotImplementedError` is the abstract-method idiom; only a stub message counts.
+  for (const l of file.lines) {
+    if (l.code !== 'raise NotImplementedError("")' || !touchesChanged(file, l.line, l.endLine)) continue;
+    const message = /NotImplementedError\(\s*[rRuU]?(["'])(.*?)\1\s*\)/.exec(lineText(file, l.line))?.[2];
+    if (message === undefined || !NOT_IMPLEMENTED.test(message.trim())) continue;
+    findings.push({
+      detector: "placeholder",
+      file: file.path,
+      line: l.line,
+      endLine: l.endLine,
+      message: `stub left: raises "${clip(message)}"`,
+      reason: "This code path is a stub. Implement it or remove it before merging.",
+      kind: "review",
+    });
+  }
+  return findings;
+}

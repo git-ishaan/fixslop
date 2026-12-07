@@ -31,12 +31,11 @@ export interface Finding {
   edit?: Edit;
 }
 
-/** One parsed source file and what changed in it. */
-export interface SourceFile {
+/** Any scanned file: its text and what changed in it. */
+export interface TextFile {
   /** Path relative to the repository root, with forward slashes. */
   path: string;
   text: string;
-  ast: File;
   /** Start offset of every line (index 0 is line 1). */
   lineStarts: number[];
   /** 1-based line numbers changed in this branch. Every line when the file is scanned in full. */
@@ -45,6 +44,42 @@ export interface SourceFile {
   /** Entry points and CLI code, where logging and catch-and-report are expected. */
   isBoundary: boolean;
 }
+
+/** One parsed JavaScript or TypeScript file. */
+export interface SourceFile extends TextFile {
+  lang: "js";
+  ast: File;
+}
+
+/** A comment in a Python file. */
+export interface PyComment {
+  line: number;
+  /** Text after the `#`. */
+  value: string;
+  /** Nothing but whitespace before the `#` on its line. */
+  alone: boolean;
+}
+
+/** One logical Python line: a statement, possibly spread over several physical lines. */
+export interface PyLine {
+  line: number;
+  endLine: number;
+  /** Width of the leading whitespace on the first line. */
+  indent: number;
+  /** The code with comments removed and every string literal replaced by `""` (f-string expressions kept as `f"{…}"`). */
+  code: string;
+  /** A string literal spans more than one physical line. */
+  multilineString: boolean;
+}
+
+/** One tokenized Python file. */
+export interface PyFile extends TextFile {
+  lang: "py";
+  comments: PyComment[];
+  lines: PyLine[];
+}
+
+export type ScannedFile = SourceFile | PyFile;
 
 /** A function anywhere in the repository, reduced to its shape for duplicate detection. */
 export interface FunctionShape {
@@ -79,7 +114,10 @@ export interface RepoContext {
 export interface Detector {
   id: string;
   description: string;
+  /** JavaScript and TypeScript. */
   detect(file: SourceFile, repo: RepoContext): Finding[];
+  /** Python, for detectors that support it. */
+  python?: (file: PyFile) => Finding[];
 }
 
 /** A problem with the user's input, flags or environment. The CLI prints the message and exits with code 2. */

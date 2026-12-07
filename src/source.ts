@@ -1,6 +1,6 @@
 import { parse, type ParserPlugin } from "@babel/parser";
 import type { File, Node } from "@babel/types";
-import type { Edit, SourceFile } from "./model.js";
+import type { Edit, TextFile } from "./model.js";
 
 export const SOURCE_EXTENSIONS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
 
@@ -43,14 +43,14 @@ function lineAt(lineStarts: readonly number[], offset: number): number {
   return lo + 1;
 }
 
-export function lineText(file: SourceFile, line: number): string {
+export function lineText(file: TextFile, line: number): string {
   const start = file.lineStarts[line - 1] ?? file.text.length;
   const end = file.lineStarts[line] ?? file.text.length;
   return file.text.slice(start, end).replace(/\r?\n$/, "");
 }
 
 /** True when nothing but whitespace shares the node's first and last lines. */
-export function standsAlone(file: SourceFile, start: number, end: number): boolean {
+export function standsAlone(file: TextFile, start: number, end: number): boolean {
   const first = lineAt(file.lineStarts, start);
   const last = lineAt(file.lineStarts, Math.max(start, end - 1));
   const before = file.text.slice(file.lineStarts[first - 1], start);
@@ -59,7 +59,7 @@ export function standsAlone(file: SourceFile, start: number, end: number): boole
 }
 
 /** An edit that replaces whole lines `from..to` (inclusive) with `lines` (empty array removes them). */
-export function replaceLines(file: SourceFile, from: number, to: number, lines: string[]): Edit {
+export function replaceLines(file: TextFile, from: number, to: number, lines: string[]): Edit {
   const start = file.lineStarts[from - 1] as number;
   const end = file.lineStarts[to] ?? file.text.length;
   const eol = file.text.includes("\r\n") ? "\r\n" : "\n";
@@ -69,7 +69,7 @@ export function replaceLines(file: SourceFile, from: number, to: number, lines: 
 }
 
 /** True if any line in `from..to` was changed in this branch. */
-export function touchesChanged(file: SourceFile, from: number, to: number): boolean {
+export function touchesChanged(file: TextFile, from: number, to: number): boolean {
   for (let l = from; l <= to; l++) if (file.changed.has(l)) return true;
   return false;
 }

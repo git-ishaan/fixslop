@@ -1,5 +1,6 @@
 import type { BlockStatement, CatchClause, Node, Statement, TryStatement } from "@babel/types";
-import type { Detector, Finding, SourceFile } from "../model.js";
+import type { Detector, Finding, PyFile, PyLine, SourceFile } from "../model.js";
+import { blockBody, hasCommentIn, indentUnit, rawLines } from "../python.js";
 import { indentOf, lineText, replaceLines, standsAlone, touchesChanged, walk } from "../source.js";
 
 const LOG_METHODS = new Set(["log", "error", "warn", "info", "debug", "trace"]);
@@ -43,7 +44,7 @@ function standsAloneFromLine(file: SourceFile, handler: CatchClause): boolean {
 
 export const swallowedError: Detector = {
   id: "swallowed-error",
-  description: "A catch block that hides the error",
+  description: "A catch (or except) block that hides the error",
   detect(file) {
     const findings: Finding[] = [];
     walk(file.ast.program, (n) => {
@@ -70,7 +71,52 @@ export const swallowedError: Detector = {
     });
     return findings;
   },
+  python: swallowedErrorPython,
 };
+
+const PY_LOG = /^(?:logging|logger|log|_logger|LOGGER|LOG|self\.logger|self\.log)\.(?:debug|info|warning|warn|error|exception|critical)\(.*\)$|^print\(.*\)$/;
+const EXCEPT_ONE_LINER = /^except\b(.*?):\s*(?:pass|\.\.\.)$/;
+
+/** `except ...: pass` (or only logging) in Python. The suggestion re-raises with a bare `raise`. */
+function swallowedErrorPython(file: PyFile): Finding[] {
+  const findings: Finding[] = [];
+  file.lines.forEach((l, idx) => {
+    if (!/^except\b/.test(l.code)) return;
+    const body = blockBody(file, idx).map((j) => file.lines[j] as PyLine);
+    const oneLiner = body.length === 0 && EXCEPT_ONE_LINER.test(l.code);
+    if (!oneLiner && body.length === 0) return;
+    const end = oneLiner ? l.endLine : (body.at(-1) as PyLine).endLine;
+    if (!touchesChanged(file, l.line, end) || hasCommentIn(file, l.line, end)) return;
+    const empty = oneLiner || (body.length === 1 && /^(?:pass|\.\.\.)$/.test((body[0] as PyLine).code));
+    const onlyLogs = !empty && body.every((b) => PY_LOG.test(b.code));
+    if (!empty && !(onlyLogs && !file.isBoundary)) return;
+    const headLines = rawLines(file, l.line, l.endLine);
+    const indent = indentOf(headLines[0] as string);
+    const inner = body[0] ? indentOf(lineText(file, body[0].line)) : indent + indentUnit(file);
+    let lines: string[];
+    if (oneLiner) {
+      headLines[headLines.length - 1] = (headLines.at(-1) as string).replace(/:\s*(?:pass|\.\.\.)\s*$/, ":");
+      lines = [...headLines, `${inner}raise`];
+    } else if (empty) {
+      lines = [...headLines, `${inner}raise`];
+    } else {
+      lines = [...rawLines(file, l.line, end), `${inner}raise`];
+    }
+    findings.push({
+      detector: "swallowed-error",
+      file: file.path,
+      line: l.line,
+      endLine: end,
+      message: empty ? "except: pass hides errors" : "except only logs and carries on",
+      reason: empty
+        ? "Errors here disappear silently. Re-raise, handle them, or add a comment saying why ignoring is safe."
+        : "Callers can't tell this failed. Re-raise after logging, or handle the error, unless continuing is intended.",
+      kind: "suggestion",
+      edit: replaceLines(file, l.line, end, lines),
+    });
+  });
+  return findings;
+}
 
 /** Names declared at the top level of a block with let/const/class/function/enum (they'd move scope if unwrapped). */
 function blockScopedNames(block: BlockStatement): string[] | undefined {
@@ -110,7 +156,7 @@ function namesStayPrivate(parent: Node, tryStmt: TryStatement, names: string[]):
 /** `try { x } catch (e) { throw e }` → `x`. Only when it's provably the same program. */
 export const pointlessRethrow: Detector = {
   id: "pointless-rethrow",
-  description: "A try/catch that only rethrows the same error",
+  description: "A try/catch (or try/except) that only rethrows the same error",
   detect(file) {
     const findings: Finding[] = [];
     walk(file.ast.program, (n, ancestors) => {
@@ -133,7 +179,64 @@ export const pointlessRethrow: Detector = {
     });
     return findings;
   },
+  python: pointlessRethrowPython,
 };
+
+const EXCEPT_HEAD = /^except\b(?:\s*\*)?(?:\s+[^:]*?)?(?:\s+as\s+(\w+))?\s*:\s*(raise(?:\s+(\w+))?)?$/;
+
+/** `try: ... except X as e: raise e` in Python → the try body, dedented. Python has no block scope, so names can't move. */
+function pointlessRethrowPython(file: PyFile): Finding[] {
+  const findings: Finding[] = [];
+  file.lines.forEach((t, idx) => {
+    if (t.code !== "try:") return;
+    const body = blockBody(file, idx);
+    const h = idx + 1 + body.length;
+    const handler = file.lines[h];
+    if (body.length === 0 || !handler || handler.indent !== t.indent) return;
+    const m = EXCEPT_HEAD.exec(handler.code);
+    if (!m) return;
+    const asName = m[1];
+    const handlerBody = blockBody(file, h);
+    let raise: string | undefined;
+    let end: number;
+    if (m[2] !== undefined) {
+      if (handlerBody.length > 0) return;
+      raise = m[2];
+      end = handler.endLine;
+    } else {
+      if (handlerBody.length !== 1) return;
+      raise = (file.lines[handlerBody[0] as number] as PyLine).code;
+      end = (file.lines[handlerBody[0] as number] as PyLine).endLine;
+    }
+    const rm = /^raise(?:\s+(\w+))?$/.exec(raise);
+    if (!rm || (rm[1] !== undefined && rm[1] !== asName)) return;
+    // Another except, else or finally changes what the statement does.
+    const after = file.lines[h + 1 + handlerBody.length];
+    if (after && after.indent === t.indent && /^(?:except\b|else\s*:|finally\s*:)/.test(after.code)) return;
+    if (!touchesChanged(file, t.line, end) || hasCommentIn(file, handler.line, end)) return;
+    const first = file.lines[body[0] as number] as PyLine;
+    const last = file.lines[body.at(-1) as number] as PyLine;
+    const bodyLines = body.map((j) => file.lines[j] as PyLine);
+    const outer = indentOf(lineText(file, t.line));
+    const innerIndent = indentOf(lineText(file, first.line));
+    const unwrappable = !hasCommentIn(file, t.line, last.endLine) && !bodyLines.some((b) => b.multilineString) && innerIndent.startsWith(outer) && innerIndent.length > outer.length;
+    const finding: Finding = {
+      detector: "pointless-rethrow",
+      file: file.path,
+      line: t.line,
+      endLine: end,
+      message: "try/except only re-raises the same error",
+      reason: "Catching and re-raising unchanged does nothing. The try block's code can stand on its own.",
+      kind: unwrappable ? "safe" : "review",
+    };
+    if (unwrappable) {
+      const out = rawLines(file, first.line, last.endLine).map((text) => (text.startsWith(innerIndent) ? outer + text.slice(innerIndent.length) : text));
+      finding.edit = replaceLines(file, t.line, end, out);
+    }
+    findings.push(finding);
+  });
+  return findings;
+}
 
 function isPlainRethrow(n: TryStatement): boolean {
   const h = n.handler;

@@ -90,15 +90,19 @@ export function globToRegExp(pattern: string): RegExp {
 
 export const matchesAny = (path: string, patterns: readonly RegExp[]) => patterns.some((re) => re.test(path));
 
-const TEST_PATTERNS = [/(?:^|\/)(?:__tests__|__mocks__|tests?|specs?|e2e|fixtures)\//, /\.(?:test|spec|stories|bench)\.[cm]?[jt]sx?$/];
-const BOUNDARY_PATTERNS = [/(?:^|\/)(?:bin|scripts?|cli)\//, /(?:^|\/)cli\.[cm]?[jt]sx?$/];
+const TEST_PATTERNS = [
+  /(?:^|\/)(?:__tests__|__mocks__|tests?|specs?|e2e|fixtures)\//,
+  /\.(?:test|spec|stories|bench)\.[cm]?[jt]sx?$/,
+  /(?:^|\/)(?:test_[^/]*|[^/]*_test|conftest)\.py$/,
+];
+const BOUNDARY_PATTERNS = [/(?:^|\/)(?:bin|scripts?|cli)\//, /(?:^|\/)cli\.[cm]?[jt]sx?$/, /(?:^|\/)(?:cli|__main__|manage)\.py$/, /(?:^|\/)_?(?:commands?|cli)\/[^/]*\.py$/];
 
 export function isTestPath(path: string, config: Config): boolean {
   return matchesAny(path, TEST_PATTERNS) || matchesAny(path, config.tests.map(globToRegExp));
 }
 
 /** Scripts that are run directly read their arguments or set the exit code themselves. */
-const SCRIPT_MARKERS = /\bprocess\.(?:argv|exit\s*\(|exitCode\s*=)/;
+const SCRIPT_MARKERS = /\bprocess\.(?:argv|exit\s*\(|exitCode\s*=)|\bsys\.(?:argv|exit\s*\()|^if __name__ == ["']__main__["']:|^\s*(?:import|from)\s+(?:argparse|click|typer|fire|docopt)\b/m;
 
 /** Entry points: CLI folders, bin scripts, files with a shebang or script markers, and configured boundaries. */
 export function isBoundaryPath(path: string, text: string, config: Config): boolean {
