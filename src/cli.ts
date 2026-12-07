@@ -1,17 +1,21 @@
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { createRequire } from "node:module";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { DETECTORS } from "./detectors/index.js";
 import { applyPlan, planFixes, unifiedDiff, type FixPlan } from "./fix.js";
 import { UserError, type Finding } from "./model.js";
+import { toSarif } from "./sarif.js";
 import { scan, type ScanResult } from "./scan.js";
 
 const { version } = createRequire(import.meta.url)("../../package.json") as { version: string };
 
 const HELP = `fixslop ${version}
 Find and fix AI leftovers in your changes: narrating comments, debug logs,
-placeholders, swallowed errors, duplicate helpers and unused exports.
+commented-out code, skipped tests, placeholders, swallowed errors, duplicate
+helpers and unused exports. JavaScript, TypeScript and Python.
 
 Usage
   fixslop [paths...] [options]
@@ -41,18 +45,20 @@ Fix
 Output
       --score              Also print findings per 1,000 changed lines
       --json               Machine-readable output
+      --sarif              SARIF 2.1.0 output (GitHub code scanning and other CI tools)
   -q, --quiet              Only print findings, no summary
       --plain              ASCII output without color
       --no-color           Disable color (NO_COLOR is respected too)
   -h, --help               Show this help
   -v, --version            Show the version
 
-Agents
-      --hook claude        Run as a Claude Code PostToolUse hook: read the event from stdin,
-                           fix the edited file, report anything left for the agent
+Agents and git
+      --hook <agent>       Run as an agent's after-edit hook: read the event from stdin, fix the
+                           edited file, report anything left. Agents: claude, codex, gemini, cursor
+      --install-hook       Install a git pre-commit hook that checks staged changes
 
 Exit codes: 0 nothing left to do · 1 findings remain · 2 usage or runtime error
-Config: .fixslop.yml · ignore a line with // fixslop-ignore
+Config: .fixslop.yml · ignore a line with // fixslop-ignore (# fixslop-ignore in Python)
 Docs: https://github.com/git-ishaan/fixslop/blob/main/docs/guide.md`;
 
 const OPTIONS = {
@@ -66,10 +72,12 @@ const OPTIONS = {
   "dry-run": { type: "boolean" },
   score: { type: "boolean" },
   json: { type: "boolean" },
+  sarif: { type: "boolean" },
   quiet: { type: "boolean", short: "q" },
   plain: { type: "boolean" },
   "no-color": { type: "boolean" },
   hook: { type: "string" },
+  "install-hook": { type: "boolean" },
   help: { type: "boolean", short: "h" },
   version: { type: "boolean", short: "v" },
 } as const;
@@ -105,13 +113,16 @@ export async function main(argv: string[], io: CliIO = processIO()): Promise<num
 
   try {
     if (o.hook !== undefined) return await runHook(o.hook, io);
+    if (o["install-hook"]) return installHook(io, ui);
+    if (o.sarif && (o.json || o.fix)) throw new UserError(`--sarif can't be combined with ${o.json ? "--json" : "--fix"}.`);
     if (o.staged && o.base !== undefined) throw new UserError("--staged and --base can't be combined: staged changes are always compared with the last commit.");
     if ((o.yes || o["dry-run"]) && !o.fix) throw new UserError(`${o.yes ? "--yes" : "--dry-run"} only makes sense with --fix.`);
     const only = o.only?.split(",").map((s) => s.trim()).filter(Boolean);
 
     const result = scan({ cwd: io.cwd, base: o.base, staged: o.staged === true, all: o.all === true, paths: args.positionals, only });
     if (!o.fix) {
-      if (o.json) io.stdout(`${JSON.stringify(toJson(result, undefined, o.score === true), null, 2)}\n`);
+      if (o.sarif) io.stdout(`${JSON.stringify(toSarif(result, version), null, 2)}\n`);
+      else if (o.json) io.stdout(`${JSON.stringify(toJson(result, undefined, o.score === true), null, 2)}\n`);
       else ui.report(result, o.quiet === true, o.score === true);
       return result.findings.length > 0 ? 1 : 0;
     }
@@ -168,30 +179,89 @@ export async function main(argv: string[], io: CliIO = processIO()): Promise<num
   }
 }
 
+const HOOK_AGENTS = ["claude", "codex", "gemini", "cursor"];
+
+/** Paths of the files an agent's hook event says were edited. */
+function editedPaths(kind: string, event: Record<string, unknown>): string[] {
+  if (kind === "cursor") return typeof event.file_path === "string" ? [event.file_path] : [];
+  const input = (event.tool_input ?? {}) as Record<string, unknown>;
+  if (typeof input.file_path === "string") return [input.file_path];
+  // Codex edits files with apply_patch; the patch names every file it adds or updates.
+  if (kind === "codex" && typeof input.command === "string") {
+    return [...input.command.matchAll(/^\*\*\* (?:Add File|Update File|Move to): (.+)$/gm)].map((m) => (m[1] as string).trim());
+  }
+  return [];
+}
+
 /**
- * Claude Code PostToolUse hook. Safe fixes are applied silently. Anything left is written to stderr with
- * exit code 2, which Claude Code shows to the agent so it can address it (or add // fixslop-ignore).
+ * After-edit hook for coding agents. Safe fixes are applied silently. What's left is reported the way each agent
+ * shows it to the model: stderr with exit code 2 (Claude Code PostToolUse, Codex PostToolUse), JSON additionalContext
+ * (Gemini CLI AfterTool), or stderr with exit 0 for Cursor's afterFileEdit, which has no documented way to reply.
  */
 async function runHook(kind: string, io: CliIO): Promise<number> {
-  if (kind !== "claude") throw new UserError(`Unknown --hook "${kind}". Supported: claude.`);
-  let event: unknown;
+  if (!HOOK_AGENTS.includes(kind)) throw new UserError(`Unknown --hook "${kind}". Supported: ${HOOK_AGENTS.join(", ")}.`);
+  let event: Record<string, unknown>;
   try {
-    event = JSON.parse(io.readStdin() || "{}");
+    event = JSON.parse(io.readStdin() || "{}") as Record<string, unknown>;
   } catch {
-    throw new UserError("--hook claude expects the hook event as JSON on stdin.");
+    throw new UserError(`--hook ${kind} expects the hook event as JSON on stdin.`);
   }
-  const input = (event as { tool_input?: { file_path?: unknown } }).tool_input;
-  const path = typeof input?.file_path === "string" ? input.file_path : undefined;
-  if (!path) return 0;
-  const cwd = typeof (event as { cwd?: unknown }).cwd === "string" ? ((event as { cwd: string }).cwd) : io.cwd;
-  const result = scan({ cwd, paths: [path] });
+  const paths = editedPaths(kind, event);
+  if (paths.length === 0) return 0;
+  const roots = event.workspace_roots;
+  const cwd = typeof event.cwd === "string" ? event.cwd : Array.isArray(roots) && typeof roots[0] === "string" ? roots[0] : io.cwd;
+  const result = scan({ cwd, paths });
   const plan = planFixes(result.scanned, result.findings);
   if (plan.files.length > 0) applyPlan(result.root, plan);
   const left = result.findings.filter((f) => !plan.files.some((p) => p.findings.includes(f)));
   if (left.length === 0) return 0;
-  io.stderr(`fixslop found ${left.length} leftover${left.length === 1 ? "" : "s"} in ${path} to handle (or mark with // fixslop-ignore):\n`);
-  for (const f of left) io.stderr(`- line ${f.line}: ${f.message}. ${f.reason}\n`);
-  return 2;
+  const where = paths.length === 1 ? paths[0] : `${paths.length} files`;
+  const lines = [`fixslop found ${left.length} leftover${left.length === 1 ? "" : "s"} in ${where} to handle (or mark with a fixslop-ignore comment):`];
+  for (const f of left) lines.push(`- ${paths.length === 1 ? "" : `${f.file} `}line ${f.line}: ${f.message}. ${f.reason}`);
+  const message = `${lines.join("\n")}\n`;
+  if (kind === "gemini") {
+    io.stdout(`${JSON.stringify({ hookSpecificOutput: { hookEventName: "AfterTool", additionalContext: message } })}\n`);
+    return 0;
+  }
+  io.stderr(message);
+  return kind === "cursor" ? 0 : 2;
+}
+
+const HOOK_MARKER = "# Installed by fixslop --install-hook.";
+const PRE_COMMIT = `#!/bin/sh
+${HOOK_MARKER} Checks staged changes for AI leftovers.
+# Skip it once with: git commit --no-verify
+if command -v fixslop >/dev/null 2>&1; then
+  fixslop --staged --quiet
+else
+  npx --no-install fixslop --staged --quiet
+fi
+status=$?
+if [ "$status" -eq 1 ]; then
+  echo "fixslop: leftovers in staged changes. Run fixslop --fix to apply the safe fixes, then git add and commit again." >&2
+fi
+exit $status
+`;
+
+/** Writes the git pre-commit hook (honoring core.hooksPath). Never overwrites a hook someone else wrote. */
+function installHook(io: CliIO, ui: Ui): number {
+  let hookPath: string;
+  try {
+    hookPath = resolve(io.cwd, execFileSync("git", ["rev-parse", "--git-path", "hooks/pre-commit"], { cwd: io.cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim());
+  } catch {
+    throw new UserError("Not inside a git repository. Run --install-hook from your project's folder.");
+  }
+  if (existsSync(hookPath)) {
+    const current = readFileSync(hookPath, "utf8");
+    if (current.includes(HOOK_MARKER)) return ui.print(`fixslop pre-commit hook is already installed at ${hookPath}`), 0;
+    throw new UserError(`A pre-commit hook already exists at ${hookPath}. fixslop won't overwrite it. Add this line to it instead:\n  fixslop --staged --quiet || exit 1`);
+  }
+  mkdirSync(dirname(hookPath), { recursive: true });
+  writeFileSync(hookPath, PRE_COMMIT);
+  chmodSync(hookPath, 0o755);
+  ui.print(`${ui.green("✓")} installed the pre-commit hook at ${hookPath}`);
+  ui.print("  Every commit now checks the staged lines. Skip it once with git commit --no-verify; delete the file to remove it.");
+  return 0;
 }
 
 function toJson(result: ScanResult, fix: { applied: number; deferred: number } | undefined, score: boolean) {
@@ -224,6 +294,7 @@ const ACTION_LABEL: Record<string, string> = {
   "narrating-comment": "safe fix: remove",
   "debug-leftover": "safe fix: remove",
   "pointless-rethrow": "safe fix: unwrap",
+  "commented-out-code": "safe fix: remove",
 };
 
 class Ui {

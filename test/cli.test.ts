@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { main, type CliIO } from "../src/cli.js";
-import { cleanup, makeRepo, read } from "./helpers.js";
+import { cleanup, makeRepo, read, runGit } from "./helpers.js";
 
 after(cleanup);
 
@@ -82,6 +84,21 @@ describe("fixslop CLI", () => {
     assert.equal(typeof json.score, "number");
   });
 
+  it("--sarif writes SARIF 2.1.0 with rules, locations and fixes", async () => {
+    const t = io(makeRepo({}, { "src/a.ts": SLOPPY }));
+    assert.equal(await main(["--base", "main", "--sarif"], t.io), 1);
+    const sarif = JSON.parse(t.out());
+    assert.equal(sarif.version, "2.1.0");
+    const run = sarif.runs[0];
+    assert.equal(run.tool.driver.name, "fixslop");
+    assert.equal(run.tool.driver.rules.length, 9);
+    const log = run.results.find((r: { ruleId: string }) => r.ruleId === "debug-leftover");
+    assert.deepEqual(log.locations[0].physicalLocation.region, { startLine: 2, endLine: 2 });
+    assert.equal(run.tool.driver.rules[log.ruleIndex].id, "debug-leftover");
+    assert.equal(log.fixes[0].artifactChanges[0].replacements[0].insertedContent.text, "");
+    assert.equal(await main(["--sarif", "--json"], io(".").io), 2);
+  });
+
   it("explains bad usage with exit code 2", async () => {
     const root = makeRepo({}, {});
     for (const args of [["--nope"], ["--yes"], ["--staged", "--base", "main"], ["--only", "made-up"], ["--base", "no-such-branch"], ["--hook", "vim"]]) {
@@ -119,5 +136,74 @@ describe("--hook claude", () => {
     assert.equal(await main(["--hook", "claude"], clean.io), 0);
     assert.equal(clean.err(), "");
     assert.equal(await main(["--hook", "claude"], io(root, { stdin: '{"tool_input":{}}' }).io), 0);
+  });
+});
+
+describe("--install-hook", () => {
+  it("installs a pre-commit hook that blocks commits with staged leftovers", async () => {
+    const root = makeRepo({}, {});
+    const t = io(root);
+    assert.equal(await main(["--install-hook"], t.io), 0);
+    const hook = join(root, ".git", "hooks", "pre-commit");
+    assert.match(readFileSync(hook, "utf8"), /fixslop --staged --quiet/);
+    if (process.platform !== "win32") assert.ok(statSync(hook).mode & 0o100, "executable");
+    const again = io(root);
+    assert.equal(await main(["--install-hook"], again.io), 0);
+    assert.match(again.out(), /already installed/);
+  });
+
+  it("never overwrites someone else's hook", async () => {
+    const root = makeRepo({}, {});
+    const hook = join(root, ".git", "hooks", "pre-commit");
+    writeFileSync(hook, "#!/bin/sh\nnpm test\n");
+    const t = io(root);
+    assert.equal(await main(["--install-hook"], t.io), 2);
+    assert.match(t.err(), /already exists.*won't overwrite/s);
+    assert.equal(readFileSync(hook, "utf8"), "#!/bin/sh\nnpm test\n");
+  });
+
+  it("the installed hook runs and blocks a commit with leftovers", { skip: process.platform === "win32" && "sh hooks" }, async () => {
+    const root = makeRepo({}, {});
+    await main(["--install-hook"], io(root).io);
+    // Point the hook at this build instead of a global install.
+    const hook = join(root, ".git", "hooks", "pre-commit");
+    const bin = join(process.cwd(), "dist", "src", "bin.js");
+    writeFileSync(hook, readFileSync(hook, "utf8").replace("command -v fixslop >/dev/null 2>&1", "false").replace("npx --no-install fixslop", `node "${bin}"`));
+    chmodSync(hook, 0o755);
+    writeFileSync(join(root, "a.js"), "function a(x) {\n  console.log(x);\n  return x;\n}\nmodule.exports = { a };\n");
+    runGit(root, "add", "a.js");
+    assert.throws(() => execFileSync("git", ["commit", "-q", "-m", "x"], { cwd: root, stdio: "pipe" }), /leftovers in staged changes/);
+    writeFileSync(join(root, "a.js"), "function a(x) {\n  return x;\n}\nmodule.exports = { a };\n");
+    runGit(root, "add", "a.js");
+    execFileSync("git", ["commit", "-q", "-m", "clean"], { cwd: root, stdio: "pipe" });
+    assert.ok(existsSync(hook));
+  });
+});
+
+describe("--hook codex, gemini, cursor", () => {
+  it("codex: reads the files from an apply_patch event and reports with exit 2", async () => {
+    const root = makeRepo({}, { "src/a.ts": SLOPPY }, { uncommitted: true });
+    const patch = "*** Begin Patch\n*** Update File: src/a.ts\n@@\n-x\n+y\n*** End Patch\n";
+    const t = io(root, { stdin: JSON.stringify({ hook_event_name: "PostToolUse", tool_name: "apply_patch", cwd: root, tool_input: { command: patch } }) });
+    assert.equal(await main(["--hook", "codex"], t.io), 2);
+    assert.doesNotMatch(read(root, "src/a.ts"), /console\.log/);
+    assert.match(t.err(), /fixslop found 2 leftovers in src\/a\.ts/);
+  });
+
+  it("gemini: reports through additionalContext JSON with exit 0", async () => {
+    const root = makeRepo({}, { "src/a.ts": SLOPPY }, { uncommitted: true });
+    const t = io(root, { stdin: JSON.stringify({ hook_event_name: "AfterTool", tool_name: "replace", cwd: root, tool_input: { file_path: join(root, "src/a.ts") } }) });
+    assert.equal(await main(["--hook", "gemini"], t.io), 0);
+    const out = JSON.parse(t.out());
+    assert.equal(out.hookSpecificOutput.hookEventName, "AfterTool");
+    assert.match(out.hookSpecificOutput.additionalContext, /empty catch hides errors/);
+  });
+
+  it("cursor: fixes the file, prints what's left, never blocks", async () => {
+    const root = makeRepo({}, { "src/a.ts": SLOPPY }, { uncommitted: true });
+    const t = io(root, { stdin: JSON.stringify({ hook_event_name: "afterFileEdit", workspace_roots: [root], file_path: join(root, "src/a.ts"), edits: [] }) });
+    assert.equal(await main(["--hook", "cursor"], t.io), 0);
+    assert.doesNotMatch(read(root, "src/a.ts"), /console\.log/);
+    assert.match(t.err(), /empty catch hides errors/);
   });
 });
