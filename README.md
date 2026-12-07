@@ -35,13 +35,11 @@ fixslop · 2 files vs main (aec3fe1) · 8 findings (4 safe to fix)
 
 ## Quick start
 
-> fixslop is not on npm yet. Until it is, install it from GitHub (needs access to this repository):
->
-> ```bash
-> npm install -g github:git-ishaan/fixslop
-> ```
->
-> Once published, `npx fixslop` will work with no install. Requires Node.js 22.18 or newer and git.
+```bash
+npm install -g fixslop     # or run it once with: npx fixslop
+```
+
+Requires Node.js 22.18 or newer and git.
 
 ```bash
 cd your-project           # any git repository with JavaScript or TypeScript

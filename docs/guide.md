@@ -17,11 +17,11 @@ Everything you need to clean AI leftovers out of your changes. Read top to botto
 **Requirements:** Node.js 22.18 or newer, and git. No network access is needed to run it.
 
 ```bash
-npm install -g github:git-ishaan/fixslop   # from GitHub (needs access to the repository)
+npm install -g fixslop
 fixslop --version
 ```
 
-When fixslop is published to npm, `npx fixslop` will run it without installing.
+Or run it once without installing: `npx fixslop`.
 
 **From source** (for contributors):
 
